@@ -38,6 +38,14 @@ jobs:
           node-version: "22"
       - name: Set up Visual Studio
         uses: ilammy/msvc-dev-cmd@v1
+      - name: Use the Clang bundled with Visual Studio
+        # The runner's standalone LLVM can be older than the one Visual Studio's
+        # C++ library requires; the copy that ships with Visual Studio matches it.
+        run: |
+          vc=$(printf '%s' "$VCINSTALLDIR" | tr '\\' '/' | sed 's:/*$::')
+          llvm="$vc/Tools/Llvm/x64/bin"
+          "$llvm/clang++.exe" --version
+          echo "LLVM_BIN=$llvm" >> "$GITHUB_ENV"
       - name: Version
         id: version
         run: |
@@ -65,6 +73,9 @@ jobs:
             -DUSE_RECOMMENDED_TRIPLETS=OFF \
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-release \
             -DVCPKG_HOST_TRIPLET=x64-windows-static-release \
+            -DCMAKE_C_COMPILER="$LLVM_BIN/clang.exe" \
+            -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++.exe" \
+            -DCMAKE_RC_COMPILER="$LLVM_BIN/llvm-rc.exe" \
             -DENABLE_LTO_RELEASE=OFF -DMELONDS_EMBED_BUILD_INFO=ON
       - name: Save dependencies and sources
         if: always() && steps.deps.outputs.cache-hit != 'true'
