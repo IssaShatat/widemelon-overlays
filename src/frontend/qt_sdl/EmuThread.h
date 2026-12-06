@@ -158,6 +158,7 @@ signals:
     void swapScreensToggle();
     void screenEmphasisToggle();
     void touchOverlayToggle();
+    void touchOverlayTeachHide();
 
     void syncVolumeLevel();
 

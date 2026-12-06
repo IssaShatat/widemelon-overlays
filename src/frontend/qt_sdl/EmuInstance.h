@@ -60,6 +60,7 @@ enum
     HK_GuitarGripBlue,
     HK_TouchOverlayToggle,
     HK_TouchOverlayTap,
+    HK_TouchOverlayTeachHide,
     HK_MAX
 };
 
@@ -162,6 +163,7 @@ public:
     void setJoystick(int id);
     int getJoystickID() { return joystickID; }
     SDL_Joystick* getJoystick() { return joystick; }
+    SDL_GameController* getController() { return controller; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     void touchScreen(int x, int y);

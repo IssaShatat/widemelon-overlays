@@ -70,7 +70,8 @@ const char* EmuInstance::hotkeyNames[HK_MAX] =
     "HK_GuitarGripYellow",
     "HK_GuitarGripBlue",
     "HK_TouchOverlayToggle",
-    "HK_TouchOverlayTap"
+    "HK_TouchOverlayTap",
+    "HK_TouchOverlayTeachHide"
 };
 
 std::shared_ptr<SDL_mutex> EmuInstance::joyMutexGlobal = nullptr;

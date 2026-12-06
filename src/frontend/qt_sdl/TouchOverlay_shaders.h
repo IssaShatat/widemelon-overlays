@@ -49,6 +49,9 @@ uniform float uHover;
 uniform float uPress;
 uniform vec4 uAccent;
 uniform int uMode;      // 0 = shadow and glow, 1 = panel content, 2 = backdrop dim, 3 = cursor
+uniform float uScale;   // window height / 1080, so effects keep their proportions
+uniform vec3 uRipple;   // tap ripple: x, y (logical pixels), progress 0..1 (negative = none)
+uniform vec2 uScreenSize;
 
 smooth in vec2 fPixel;
 
@@ -64,7 +67,10 @@ void main()
 {
     if (uMode == 2)
     {
-        float a = 0.42 * uAlpha;
+        // Backdrop for focus screens: a soft vignette, darker at the edges.
+        vec2 q = (fPixel / uScreenSize - 0.5) * vec2(uScreenSize.x / uScreenSize.y, 1.0);
+        float v = smoothstep(0.25, 1.05, length(q));
+        float a = (0.30 + 0.30 * v) * uAlpha;
         oColor = vec4(0.0, 0.0, 0.0, a);
         return;
     }
@@ -92,13 +98,13 @@ void main()
         // Soft drop shadow that deepens and spreads on hover, plus a faint
         // accent-coloured glow hugging the edge.
         float lift = 1.0 + uHover * 0.7 - uPress * 0.4;
-        float blur = 16.0 * lift + 4.0;
-        float dShadow = roundedBox(fPixel - (center + vec2(0.0, 7.0 * lift)), halfSize, r);
+        float blur = (16.0 * lift + 4.0) * uScale;
+        float dShadow = roundedBox(fPixel - (center + vec2(0.0, 7.0 * lift * uScale)), halfSize, r);
         float shadow = (1.0 - smoothstep(-blur, blur, dShadow)) * 0.62;
 
         float dEdge = roundedBox(fPixel - center, halfSize, r);
         float outside = step(0.0, dEdge);
-        float glow = exp(-max(dEdge, 0.0) / (8.0 + 6.0 * uHover)) * outside * (0.10 + 0.40 * uHover);
+        float glow = exp(-max(dEdge, 0.0) / ((8.0 + 6.0 * uHover) * uScale)) * outside * (0.10 + 0.40 * uHover);
 
         // Shadow is black, so it only adds coverage; the glow adds colour.
         float a = clamp(shadow * (1.0 - glow) + glow, 0.0, 1.0) * uAlpha;
@@ -113,7 +119,7 @@ void main()
 
     // The panel is a frosted glass card: a thin dark bezel with a bright
     // hairline and top highlight, and the touchscreen image set inside it.
-    float bezel = clamp(min(uBox.z, uBox.w) * 0.035, 3.0, 9.0);
+    float bezel = clamp(min(uBox.z, uBox.w) * 0.035, 3.0, 9.0); // must match hit testing
     vec2 innerHalf = max(halfSize - bezel, vec2(1.0));
     float innerR = max(r - bezel, 2.0);
     float dIn = roundedBox(fPixel - center, innerHalf, innerR);
@@ -153,6 +159,17 @@ void main()
     float sheen = (1.0 - uv.y);
     col += vec3(0.045) * sheen * sheen;
     col *= 1.0 - 0.10 * uPress;
+
+    // Tap ripple: a bright ring spreading from where the panel was pressed.
+    if (uRipple.z >= 0.0 && uRipple.z < 1.0)
+    {
+        float t = uRipple.z;
+        float radius = mix(4.0, max(uBox.z, uBox.w) * 0.9, 1.0 - (1.0 - t) * (1.0 - t));
+        float width = 10.0 * uScale + 14.0 * t * uScale;
+        float ringD = abs(length(fPixel - uRipple.xy) - radius);
+        float ring = (1.0 - smoothstep(0.0, width, ringD)) * (1.0 - t) * 0.45;
+        col = mix(col, mix(vec3(1.0), uAccent.rgb, 0.35), ring);
+    }
 
     // Glass bezel shows where the image does not; 92% opaque for a hint of the game behind.
     float glassAlpha = 0.92;

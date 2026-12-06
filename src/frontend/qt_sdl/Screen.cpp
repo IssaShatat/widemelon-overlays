@@ -25,6 +25,7 @@
 
 #include <QPaintEvent>
 #include <QPainter>
+#include <QContextMenuEvent>
 
 #include <QDateTime>
 
@@ -39,6 +40,7 @@
 #include "GPU.h"
 #include "GPU3D_Soft.h"
 #include "GPU3D_OpenGL.h"
+#include "NDSCart.h"
 #include "Platform.h"
 #include "Config.h"
 
@@ -137,6 +139,37 @@ void ScreenPanel::loadConfig()
     screenAspectTop = cfg.GetInt("ScreenAspectTop");
     screenAspectBot = cfg.GetInt("ScreenAspectBot");
     overlayEnabled = cfg.GetBool("TouchOverlay");
+    overlayStickEnabled = cfg.GetBool("TouchOverlayStick");
+    if (overlay)
+    {
+        static const float sizes[] = {0.8f, 1.f, 1.2f, 1.4f};
+        TouchOverlay::Options o;
+        o.scale = sizes[std::clamp(cfg.GetInt("TouchOverlaySize"), 0, 3)];
+        o.mirror = cfg.GetInt("TouchOverlaySide") == 1;
+        overlay->setOptions(o);
+    }
+}
+
+bool ScreenPanel::touchOverlayActive() const
+{
+    if (!overlaySupported || !overlayEnabled || !overlay) return false;
+    if (mainWindow->getWindowID() != 0) return false;   // extra windows keep the normal layout
+    if (screenRotation != screenRot_0Deg) return false; // panels are laid out for an upright screen
+    PhoneBridgeManager* bridge = emuInstance ? emuInstance->getPhoneBridge() : nullptr;
+    if (bridge && bridge->hasUsableClient()) return false; // the phone is the touchscreen
+    return true;
+}
+
+void ScreenPanel::contextMenuEvent(QContextMenuEvent* event)
+{
+    // Right-click opens the touch overlay menu, which also works in fullscreen.
+    if (!overlaySupported || mainWindow->getWindowID() != 0)
+    {
+        QWidget::contextMenuEvent(event);
+        return;
+    }
+    event->accept();
+    mainWindow->showTouchOverlayMenu(event->globalPos());
 }
 
 void ScreenPanel::setFilter(bool filter)
@@ -188,7 +221,8 @@ void ScreenPanel::setupScreenLayout()
                 static_cast<ScreenSizing>(sizing),
                 screenGap,
                 integerScaling != 0,
-                screenSwap != 0,
+                // With the overlay, the full-window screen is always the top screen.
+                screenSwap != 0 && !touchOverlayActive(),
                 aspectTop,
                 aspectBot);
 
@@ -289,8 +323,9 @@ void ScreenPanel::mousePressEvent(QMouseEvent* event)
         if (overlay->hitTest(QPointF(event->pos()), width(), height(), dsX, dsY))
         {
             touching = true;
+            overlayTouchEpoch = overlay->epoch();
             overlayTouching = true;
-            overlay->setPressed(true);
+            overlay->setPressed(true, QPointF(event->pos()), QDateTime::currentMSecsSinceEpoch());
             emuInstance->touchScreen(dsX, dsY);
         }
         return;
@@ -314,11 +349,8 @@ void ScreenPanel::mouseReleaseEvent(QMouseEvent* event)
         touching = false;
         emuInstance->releaseScreen();
     }
-    if (overlayTouching)
-    {
-        overlayTouching = false;
-        overlay->setPressed(false);
-    }
+    if (overlay) overlay->setPressed(false, QPointF(event->pos()), QDateTime::currentMSecsSinceEpoch());
+    overlayTouching = false;
 }
 
 void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
@@ -337,6 +369,14 @@ void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
     if (overlayTouching)
     {
         // Dragging stays on the overlay: follow the pointer while it is on a panel.
+        // If the panels changed under the pointer, the touch ends.
+        if (overlay->epoch() != overlayTouchEpoch)
+        {
+            overlayTouching = false;
+            touching = false;
+            emuInstance->releaseScreen();
+            return;
+        }
         int dsX, dsY;
         if (overlay->hitTest(QPointF(event->pos()), width(), height(), dsX, dsY))
             emuInstance->touchScreen(dsX, dsY);
@@ -1107,6 +1147,8 @@ void ScreenPanelGL::initOpenGL()
     overlayPressULoc = glGetUniformLocation(overlayShader, "uPress");
     overlayAccentULoc = glGetUniformLocation(overlayShader, "uAccent");
     overlayModeULoc = glGetUniformLocation(overlayShader, "uMode");
+    overlayScaleULoc = glGetUniformLocation(overlayShader, "uScale");
+    overlayRippleULoc = glGetUniformLocation(overlayShader, "uRipple");
 
     glGenTextures(1, &overlayFullTexture);
     glBindTexture(GL_TEXTURE_2D, overlayFullTexture);
@@ -1118,6 +1160,14 @@ void ScreenPanelGL::initOpenGL()
     glBindFramebuffer(GL_FRAMEBUFFER, overlayFullFramebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, overlayFullTexture, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glGenBuffers(2, overlayPBO);
+    for (GLuint pbo : overlayPBO)
+    {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_PACK_BUFFER, 256 * 192 * 4, nullptr, GL_STREAM_READ);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    overlayPBOPrimed = false;
 
     // splash logo texture
     QImage logo = splashLogo.scaled(kLogoWidth*2, kLogoWidth*2).toImage();
@@ -1178,7 +1228,10 @@ void ScreenPanelGL::deinitOpenGL()
     glDeleteFramebuffers(1, &overlaySourceFramebuffer);
     glDeleteFramebuffers(1, &overlayFullFramebuffer);
     glDeleteTextures(1, &overlayFullTexture);
+    glDeleteBuffers(2, overlayPBO);
     overlayShader = overlaySourceFramebuffer = overlayFullFramebuffer = overlayFullTexture = 0;
+    overlayPBO[0] = overlayPBO[1] = 0;
+    overlayPBOPrimed = false;
 
 
     glContext->DoneCurrent();
@@ -1406,17 +1459,8 @@ void ScreenPanelGL::drawScreen()
     glContext->SwapBuffers();
 }
 
-void ScreenPanelGL::readTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight, void* out)
+void ScreenPanelGL::blitTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight)
 {
-    GLint oldReadFramebuffer = 0, oldDrawFramebuffer = 0, oldReadBuffer = 0, oldDrawBuffer = 0;
-    GLint oldPackBuffer = 0, oldPackAlignment = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFramebuffer);
-    glGetIntegerv(GL_READ_BUFFER, &oldReadBuffer);
-    glGetIntegerv(GL_DRAW_BUFFER, &oldDrawBuffer);
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPackBuffer);
-    glGetIntegerv(GL_PACK_ALIGNMENT, &oldPackAlignment);
-
     glBindFramebuffer(GL_READ_FRAMEBUFFER, overlaySourceFramebuffer);
     glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, sourceTexture, 0, 1);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -1433,16 +1477,97 @@ void ScreenPanelGL::readTouchscreen(GLuint sourceTexture, int sourceWidth, int s
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, overlayFullFramebuffer);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, 256, 192, GL_BGRA, GL_UNSIGNED_BYTE, out);
+}
 
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
-    glPixelStorei(GL_PACK_ALIGNMENT, oldPackAlignment);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFramebuffer);
-    glReadBuffer(oldReadBuffer);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDrawFramebuffer);
-    glDrawBuffer(oldDrawBuffer);
+void ScreenPanelGL::updateOverlayGame()
+{
+    // Taught screens are stored per game: game code plus header CRC, so a ROM
+    // hack (different code or header) never shares them with its base game.
+    QString key, code;
+    auto nds = emuInstance->getNDS();
+    if (nds)
+    {
+        if (const melonDS::NDSCart::CartCommon* cart = nds->GetNDSCart())
+        {
+            const melonDS::NDSHeader& header = cart->GetHeader();
+            code = QString::fromLatin1(header.GameCode, 4);
+            key = QString("%1-%2").arg(code).arg(header.HeaderCRC16, 4, 16, QChar('0')).toUpper();
+        }
+    }
+    if (key != overlayGameKey)
+    {
+        overlayGameKey = key;
+        overlay->setGame(key, code);
+        overlayPBOPrimed = false;
+    }
+}
+
+void ScreenPanelGL::pollOverlayController(float logicalWidth, float logicalHeight, qint64 now)
+{
+    // Right stick drives an on-screen cursor; the "tap at cursor" hotkey touches.
+    // This runs on the emulator thread, which also owns the SDL joystick.
+    const float dt = overlayLastStickMs ? std::clamp((now - overlayLastStickMs) / 1000.f, 0.f, 0.1f) : 0.f;
+    overlayLastStickMs = now;
+
+    if (overlayStickEnabled)
+    {
+        float ax = 0.f, ay = 0.f;
+        bool haveStick = false;
+        if (SDL_GameController* pad = emuInstance->getController())
+        {
+            // Game controller mapping: the right stick is the right stick on
+            // any supported pad (DualShock, DualSense, Xbox, Switch Pro...).
+            ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
+            ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
+            haveStick = true;
+        }
+        else if (SDL_Joystick* joy = emuInstance->getJoystick())
+        {
+            // Unmapped joystick: axes 2 and 3 are the usual right stick.
+            if (SDL_JoystickNumAxes(joy) > 3)
+            {
+                ax = SDL_JoystickGetAxis(joy, 2) / 32767.f;
+                ay = SDL_JoystickGetAxis(joy, 3) / 32767.f;
+                haveStick = true;
+            }
+        }
+        if (haveStick) overlay->stickInput(ax, ay, dt, logicalWidth, logicalHeight, now);
+    }
+
+    const bool tapDown = emuInstance->inputHotkeyDown(HK_TouchOverlayTap);
+    int dsX, dsY;
+    const int epoch = overlay->epoch();
+    if (overlayStickTouching && epoch != overlayStickEpoch)
+    {
+        // The panel under the cursor went away: end the touch, and require a
+        // fresh press before touching again.
+        emuInstance->releaseScreen();
+        overlayStickTouching = false;
+    }
+    else if (tapDown && (overlayStickTouching || !overlayTapWasDown)
+             && overlay->cursorTarget(logicalWidth, logicalHeight, dsX, dsY))
+    {
+        // A touch starts only on a fresh press, then follows the cursor
+        // (so dragging works) until release.
+        if (!overlayStickTouching) overlayStickEpoch = epoch;
+        emuInstance->touchScreen(dsX, dsY);
+        overlayStickTouching = true;
+    }
+    else if (overlayStickTouching)
+    {
+        emuInstance->releaseScreen();
+        overlayStickTouching = false;
+    }
+    overlay->setCursorPressed(tapDown, now);
+    overlayTapWasDown = tapDown;
+
+    // A mouse touch whose panels went away is released here too, so it does
+    // not stay held until the mouse moves.
+    if (overlayTouching && overlay->epoch() != overlayTouchEpoch)
+    {
+        overlayTouching = false;
+        emuInstance->releaseScreen();
+    }
 }
 
 void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int sourceHeight,
@@ -1451,69 +1576,90 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
     if (!overlay || !overlayShader) return;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if ((overlayFrameCounter % 30) == 0) updateOverlayGame();
 
-    // Recognise the current touchscreen a few times a second. A full readback
-    // is small (192 KiB) and is box-filtered on the CPU into the thumbnail.
-    if ((overlayFrameCounter++ % 4) == 0 || overlay->wantsFullFrame())
+    GLint oldReadFramebuffer = 0, oldDrawFramebuffer = 0, oldReadBuffer = 0, oldDrawBuffer = 0;
+    GLint oldPackBuffer = 0, oldPackAlignment = 0;
+
+    // Recognise the current touchscreen a few times a second. The readback
+    // goes through two PBOs, so it never stalls the frame; a snapshot reads
+    // synchronously for an exact picture.
+    const bool snapshot = overlay->wantsFullFrame();
+    if ((overlayFrameCounter++ % 4) == 0 || snapshot)
     {
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFramebuffer);
+        glGetIntegerv(GL_READ_BUFFER, &oldReadBuffer);
+        glGetIntegerv(GL_DRAW_BUFFER, &oldDrawBuffer);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPackBuffer);
+        glGetIntegerv(GL_PACK_ALIGNMENT, &oldPackAlignment);
+
+        blitTouchscreen(sourceTexture, sourceWidth, sourceHeight);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+
         static thread_local std::vector<uint32_t> pixels(256 * 192);
-        readTouchscreen(sourceTexture, sourceWidth, sourceHeight, pixels.data());
-
-        uint32_t thumb[TouchOverlay::kThumbW * TouchOverlay::kThumbH];
-        constexpr int bx = 256 / TouchOverlay::kThumbW, by = 192 / TouchOverlay::kThumbH;
-        for (int ty = 0; ty < TouchOverlay::kThumbH; ty++)
+        bool havePixels = false;
+        if (snapshot)
         {
-            for (int tx = 0; tx < TouchOverlay::kThumbW; tx++)
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glReadPixels(0, 0, 256, 192, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
+            havePixels = true;
+        }
+        else
+        {
+            const int writeIndex = overlayPBOIndex;
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, overlayPBO[writeIndex]);
+            glReadPixels(0, 0, 256, 192, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+            if (overlayPBOPrimed)
             {
-                unsigned r = 0, g = 0, b = 0;
-                for (int y = 0; y < by; y++)
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, overlayPBO[writeIndex ^ 1]);
+                if (void* data = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 256 * 192 * 4, GL_MAP_READ_BIT))
                 {
-                    const uint32_t* row = &pixels[(ty * by + y) * 256 + tx * bx];
-                    for (int x = 0; x < bx; x++)
-                    {
-                        b += row[x] & 0xFF;
-                        g += (row[x] >> 8) & 0xFF;
-                        r += (row[x] >> 16) & 0xFF;
-                    }
+                    memcpy(pixels.data(), data, 256 * 192 * 4);
+                    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                    havePixels = true;
                 }
-                const unsigned n = bx * by;
-                thumb[ty * TouchOverlay::kThumbW + tx] = 0xFF000000u | ((r / n) << 16) | ((g / n) << 8) | (b / n);
             }
+            overlayPBOPrimed = true;
+            overlayPBOIndex ^= 1;
         }
-        overlay->submitThumbnail(thumb, now);
-        if (overlay->wantsFullFrame()) overlay->submitFullFrame(pixels.data());
-    }
 
-    // Right stick drives an on-screen cursor; the "tap at cursor" hotkey touches.
-    // This runs on the emulator thread, which also owns the SDL joystick.
-    {
-        const float dt = overlayLastStickMs ? std::clamp((now - overlayLastStickMs) / 1000.f, 0.f, 0.1f) : 0.f;
-        overlayLastStickMs = now;
-        if (SDL_Joystick* joy = emuInstance->getJoystick())
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
+        glPixelStorei(GL_PACK_ALIGNMENT, oldPackAlignment);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFramebuffer);
+        glReadBuffer(oldReadBuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDrawFramebuffer);
+        glDrawBuffer(oldDrawBuffer);
+
+        if (havePixels)
         {
-            const int axes = SDL_JoystickNumAxes(joy);
-            if (axes > 3)
+            uint32_t thumb[TouchOverlay::kThumbSize];
+            constexpr int bx = 256 / TouchOverlay::kThumbW, by = 192 / TouchOverlay::kThumbH;
+            for (int ty = 0; ty < TouchOverlay::kThumbH; ty++)
             {
-                const float ax = SDL_JoystickGetAxis(joy, 2) / 32767.f;
-                const float ay = SDL_JoystickGetAxis(joy, 3) / 32767.f;
-                overlay->stickInput(ax, ay, dt, logicalWidth, logicalHeight, now);
+                for (int tx = 0; tx < TouchOverlay::kThumbW; tx++)
+                {
+                    unsigned r = 0, g = 0, b = 0;
+                    for (int y = 0; y < by; y++)
+                    {
+                        const uint32_t* row = &pixels[(ty * by + y) * 256 + tx * bx];
+                        for (int x = 0; x < bx; x++)
+                        {
+                            b += row[x] & 0xFF;
+                            g += (row[x] >> 8) & 0xFF;
+                            r += (row[x] >> 16) & 0xFF;
+                        }
+                    }
+                    const unsigned n = bx * by;
+                    thumb[ty * TouchOverlay::kThumbW + tx] = 0xFF000000u | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+                }
             }
+            overlay->submitThumbnail(thumb, now);
+            if (snapshot) overlay->submitFullFrame(pixels.data());
         }
-
-        const bool tapDown = emuInstance->inputHotkeyDown(HK_TouchOverlayTap);
-        int dsX, dsY;
-        if (tapDown && overlay->cursorTarget(logicalWidth, logicalHeight, dsX, dsY))
-        {
-            emuInstance->touchScreen(dsX, dsY);
-            overlayStickTouching = true;
-        }
-        else if (overlayStickTouching)
-        {
-            emuInstance->releaseScreen();
-            overlayStickTouching = false;
-        }
-        overlay->setCursorPressed(tapDown);
     }
+
+    pollOverlayController(logicalWidth, logicalHeight, now);
 
     const QString message = overlay->lastMessage();
     if (!message.isEmpty())
@@ -1525,6 +1671,8 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glUseProgram(overlayShader);
     glUniform2f(overlayScreenSizeULoc, logicalWidth, logicalHeight);
+    glUniform1f(overlayScaleULoc, std::max(0.4f, logicalHeight / 1080.f));
+    glUniform3f(overlayRippleULoc, 0.f, 0.f, -1.f);
 
     glBindBuffer(GL_ARRAY_BUFFER, osdVertexBuffer);
     glBindVertexArray(osdVertexArray);
@@ -1545,6 +1693,7 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
     }
 
+    const float pad = 56.f * std::max(0.4f, logicalHeight / 1080.f);
     for (const TouchOverlay::DrawItem& item : frame.items)
     {
         const QRectF& d = item.dst;
@@ -1555,9 +1704,9 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         glUniform1f(overlayHoverULoc, item.hover);
         glUniform1f(overlayPressULoc, item.press);
         glUniform4f(overlayAccentULoc, item.accent.redF(), item.accent.greenF(), item.accent.blueF(), 1.f);
+        glUniform3f(overlayRippleULoc, item.ripple.x(), item.ripple.y(), item.rippleT);
 
         // Shadow and glow extend past the panel.
-        const float pad = 48.f;
         glUniform1i(overlayModeULoc, 0);
         glUniform4f(overlayRectULoc, d.x() - pad, d.y() - pad, d.width() + 2 * pad, d.height() + 2 * pad);
         glDrawArrays(GL_TRIANGLES, 0, 2 * 3);

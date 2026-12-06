@@ -22,6 +22,7 @@
 #include <optional>
 #include <deque>
 #include <map>
+#include <atomic>
 
 #include <QWidget>
 #include <QImage>
@@ -75,7 +76,9 @@ public:
     virtual void drawScreen() {}// = 0;
 
     TouchOverlay::Overlay* touchOverlay() { return overlay.get(); }
-    bool touchOverlayActive() const { return overlaySupported && overlayEnabled; }
+    // True when the overlay draws the touchscreen: enabled, OpenGL, main window,
+    // unrotated, and no phone acting as the touchscreen.
+    bool touchOverlayActive() const;
 
 private slots:
     void onScreenLayoutChanged();
@@ -107,7 +110,11 @@ protected:
     std::unique_ptr<TouchOverlay::Overlay> overlay;
     bool overlaySupported = false;
     bool overlayEnabled = false;
-    bool overlayTouching = false;
+    std::atomic<bool> overlayTouching{false};
+    std::atomic<int> overlayTouchEpoch{0};
+    bool overlayStickEnabled = true;
+
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
     bool mouseHide;
     int mouseHideDelay;
@@ -267,12 +274,22 @@ private:
     GLint overlayHoverULoc = -1, overlayPressULoc = -1, overlayAccentULoc = -1;
     GLint overlayModeULoc = -1;
     GLuint overlaySourceFramebuffer = 0;
+    GLint overlayScaleULoc = -1, overlayRippleULoc = -1;
     GLuint overlayFullFramebuffer = 0, overlayFullTexture = 0;
+    GLuint overlayPBO[2] = {0, 0};
+    int overlayPBOIndex = 0;
+    bool overlayPBOPrimed = false;
     unsigned overlayFrameCounter = 0;
     qint64 overlayLastStickMs = 0;
     bool overlayStickTouching = false;
+    bool overlayTapWasDown = false;
+    int overlayStickEpoch = 0;
+    QString overlayGameKey;
 
-    void readTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight, void* out);
+    // Copies the native touchscreen into overlayFullFramebuffer (256x192).
+    void blitTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight);
+    void updateOverlayGame();
+    void pollOverlayController(float logicalWidth, float logicalHeight, qint64 now);
     void drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int sourceHeight,
                           float logicalWidth, float logicalHeight);
 

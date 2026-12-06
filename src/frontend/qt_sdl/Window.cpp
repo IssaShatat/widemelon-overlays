@@ -591,53 +591,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             connect(actShowOSD, &QAction::triggered, this, &MainWindow::onChangeShowOSD);
 
             menu->addSeparator();
-            {
-                QMenu* submenu = menu->addMenu("Touch overlay");
-
-                actTouchOverlay = submenu->addAction("Enable touch overlay");
-                actTouchOverlay->setCheckable(true);
-                connect(actTouchOverlay, &QAction::triggered, this, &MainWindow::onChangeTouchOverlay);
-
-                QAction* actShowHide = submenu->addAction("Show/hide now");
-                connect(actShowHide, &QAction::triggered, this, &MainWindow::onTouchOverlayToggled);
-
-                submenu->addSeparator();
-
-                // Filled from the overlay's layouts each time it opens, so edits
-                // to overlay_layouts.json show up after a restart.
-                menuTouchOverlayTeach = submenu->addMenu("Teach this screen as");
-                connect(menuTouchOverlayTeach, &QMenu::aboutToShow, this, [this] {
-                    menuTouchOverlayTeach->clear();
-                    TouchOverlay::Overlay* overlay = panel ? panel->touchOverlay() : nullptr;
-                    if (!overlay) return;
-                    for (const auto& [id, label] : overlay->layoutChoices())
-                    {
-                        if (id == "generic") continue;
-                        QAction* act = menuTouchOverlayTeach->addAction(label);
-                        const QString layoutId = id;
-                        connect(act, &QAction::triggered, this, [this, layoutId] {
-                            if (panel && panel->touchOverlay()) panel->touchOverlay()->teach(layoutId);
-                        });
-                    }
-                });
-
-                QAction* actForget = submenu->addAction("Forget taught screens");
-                connect(actForget, &QAction::triggered, this, [this] {
-                    if (panel && panel->touchOverlay()) panel->touchOverlay()->forgetAll();
-                });
-
-                submenu->addSeparator();
-
-                QAction* actSnapshot = submenu->addAction("Save touchscreen snapshot");
-                connect(actSnapshot, &QAction::triggered, this, [this] {
-                    if (panel && panel->touchOverlay()) panel->touchOverlay()->requestSnapshot();
-                });
-
-                QAction* actFolder = submenu->addAction("Open overlay folder");
-                connect(actFolder, &QAction::triggered, this, [] {
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(emuDirectory + "/overlay"));
-                });
-            }
+            menuTouchOverlay = menu->addMenu("Touch overlay");
+            connect(menuTouchOverlay, &QMenu::aboutToShow, this, [this] {
+                populateTouchOverlayMenu(menuTouchOverlay);
+            });
         }
         {
             QMenu * menu = menubar->addMenu("Config");
@@ -802,7 +759,6 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
         actScreenFiltering->setChecked(windowCfg.GetBool("ScreenFilter"));
         actShowOSD->setChecked(showOSD);
-        actTouchOverlay->setChecked(windowCfg.GetBool("TouchOverlay"));
 
         actLimitFramerate->setChecked(emuInstance->doLimitFPS);
         actAudioSync->setChecked(emuInstance->doAudioSync);
@@ -2510,6 +2466,131 @@ void MainWindow::onTouchOverlayToggled()
 {
     if (panel && panel->touchOverlay() && panel->touchOverlayActive())
         panel->touchOverlay()->toggleVisibility(QDateTime::currentMSecsSinceEpoch());
+}
+
+void MainWindow::onTouchOverlayTeachHide()
+{
+    if (panel && panel->touchOverlay() && panel->touchOverlayActive())
+        panel->touchOverlay()->teach("hide");
+}
+
+void MainWindow::populateTouchOverlayMenu(QMenu* menu)
+{
+    // Rebuilt every time it opens, so it always reflects the current settings,
+    // the layouts loaded from the overlay folder and what is on screen.
+    menu->clear();
+    TouchOverlay::Overlay* overlay = panel ? panel->touchOverlay() : nullptr;
+    const bool enabled = windowCfg.GetBool("TouchOverlay");
+    const bool active = panel && panel->touchOverlayActive();
+
+    QAction* actEnable = menu->addAction("Enable touch overlay");
+    actEnable->setCheckable(true);
+    actEnable->setChecked(enabled);
+    connect(actEnable, &QAction::triggered, this, &MainWindow::onChangeTouchOverlay);
+
+    if (enabled && !active)
+    {
+        QAction* info = menu->addAction("Inactive: needs OpenGL, the main window, no screen rotation and no phone touchscreen");
+        info->setEnabled(false);
+    }
+    else if (active && overlay && emuInstance->emuIsActive())
+    {
+        QAction* info = menu->addAction("This screen: " + overlay->currentLayoutLabel());
+        info->setEnabled(false);
+    }
+
+    QAction* actShowHide = menu->addAction("Show/hide now");
+    actShowHide->setEnabled(active);
+    connect(actShowHide, &QAction::triggered, this, &MainWindow::onTouchOverlayToggled);
+
+    menu->addSeparator();
+
+    QMenu* teach = menu->addMenu("Teach this screen as");
+    teach->setEnabled(active && overlay && emuInstance->emuIsActive());
+    if (overlay)
+    {
+        for (const auto& [id, label] : overlay->layoutChoices())
+        {
+            if (id == "generic") continue;
+            QAction* act = teach->addAction(label);
+            const QString layoutId = id;
+            connect(act, &QAction::triggered, this, [this, layoutId] {
+                if (panel && panel->touchOverlay()) panel->touchOverlay()->teach(layoutId);
+            });
+        }
+    }
+
+    QAction* actForget = menu->addAction("Forget taught screens for this game");
+    actForget->setEnabled(active && overlay);
+    connect(actForget, &QAction::triggered, this, [this] {
+        if (panel && panel->touchOverlay()) panel->touchOverlay()->forgetAll();
+    });
+
+    menu->addSeparator();
+
+    QMenu* size = menu->addMenu("Panel size");
+    {
+        static const char* names[] = {"Small", "Medium", "Large", "Extra large"};
+        const int current = std::clamp(windowCfg.GetInt("TouchOverlaySize"), 0, 3);
+        auto* group = new QActionGroup(size);
+        for (int i = 0; i < 4; i++)
+        {
+            QAction* act = size->addAction(names[i]);
+            act->setCheckable(true);
+            act->setChecked(i == current);
+            group->addAction(act);
+            connect(act, &QAction::triggered, this, [this, i] {
+                windowCfg.SetInt("TouchOverlaySize", i);
+                emit screenLayoutChange();
+            });
+        }
+    }
+
+    QMenu* side = menu->addMenu("Battle buttons side");
+    {
+        const int current = windowCfg.GetInt("TouchOverlaySide") == 1 ? 1 : 0;
+        auto* group = new QActionGroup(side);
+        const char* names[] = {"Right", "Left"};
+        for (int i = 0; i < 2; i++)
+        {
+            QAction* act = side->addAction(names[i]);
+            act->setCheckable(true);
+            act->setChecked(i == current);
+            group->addAction(act);
+            connect(act, &QAction::triggered, this, [this, i] {
+                windowCfg.SetInt("TouchOverlaySide", i);
+                emit screenLayoutChange();
+            });
+        }
+    }
+
+    QAction* actStick = menu->addAction("Right stick moves a cursor");
+    actStick->setCheckable(true);
+    actStick->setChecked(windowCfg.GetBool("TouchOverlayStick"));
+    connect(actStick, &QAction::triggered, this, [this](bool checked) {
+        windowCfg.SetBool("TouchOverlayStick", checked);
+        emit screenLayoutChange();
+    });
+
+    menu->addSeparator();
+
+    QAction* actSnapshot = menu->addAction("Save touchscreen snapshot");
+    actSnapshot->setEnabled(active && emuInstance->emuIsActive());
+    connect(actSnapshot, &QAction::triggered, this, [this] {
+        if (panel && panel->touchOverlay()) panel->touchOverlay()->requestSnapshot();
+    });
+
+    QAction* actFolder = menu->addAction("Open overlay folder");
+    connect(actFolder, &QAction::triggered, this, [] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(emuDirectory + "/overlay"));
+    });
+}
+
+void MainWindow::showTouchOverlayMenu(const QPoint& globalPos)
+{
+    QMenu menu(this);
+    populateTouchOverlayMenu(&menu);
+    menu.exec(globalPos);
 }
 
 void MainWindow::onChangeLimitFramerate(bool checked)

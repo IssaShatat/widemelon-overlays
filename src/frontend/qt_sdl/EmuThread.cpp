@@ -80,6 +80,7 @@ void EmuThread::attachWindow(MainWindow* window)
     connect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
     connect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     connect(this, SIGNAL(touchOverlayToggle()), window, SLOT(onTouchOverlayToggled()));
+    connect(this, SIGNAL(touchOverlayTeachHide()), window, SLOT(onTouchOverlayTeachHide()));
 
     if (window->winHasMenu())
     {
@@ -99,6 +100,7 @@ void EmuThread::detachWindow(MainWindow* window)
     disconnect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
     disconnect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     disconnect(this, SIGNAL(touchOverlayToggle()), window, SLOT(onTouchOverlayToggled()));
+    disconnect(this, SIGNAL(touchOverlayTeachHide()), window, SLOT(onTouchOverlayTeachHide()));
 
     if (window->winHasMenu())
     {
@@ -172,6 +174,7 @@ void EmuThread::run()
         if (emuInstance->hotkeyPressed(HK_SwapScreens)) emit swapScreensToggle();
         if (emuInstance->hotkeyPressed(HK_SwapScreenEmphasis)) emit screenEmphasisToggle();
         if (emuInstance->hotkeyPressed(HK_TouchOverlayToggle)) emit touchOverlayToggle();
+        if (emuInstance->hotkeyPressed(HK_TouchOverlayTeachHide)) emit touchOverlayTeachHide();
 
         if (emuStatus == emuStatus_Running || emuStatus == emuStatus_FrameStep)
         {

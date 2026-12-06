@@ -60,6 +60,9 @@ public:
 
     bool winHasMenu() { return hasMenu; }
 
+    void populateTouchOverlayMenu(QMenu* menu);
+    void showTouchOverlayMenu(const QPoint& globalPos);
+
     void saveEnabled(bool enabled);
 
     void toggleFullscreen();
@@ -178,6 +181,7 @@ private slots:
     void onChangeShowOSD(bool checked);
     void onChangeTouchOverlay(bool checked);
     void onTouchOverlayToggled();
+    void onTouchOverlayTeachHide();
     void onChangeLimitFramerate(bool checked);
     void onChangeAudioSync(bool checked);
 
@@ -311,8 +315,7 @@ public:
     QAction* actNewWindow;
     QAction* actScreenFiltering;
     QAction* actShowOSD;
-    QAction* actTouchOverlay;
-    QMenu* menuTouchOverlayTeach;
+    QMenu* menuTouchOverlay;
     QAction* actLimitFramerate;
     QAction* actAudioSync;
 
