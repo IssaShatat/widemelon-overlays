@@ -87,6 +87,12 @@ struct Frame
     std::vector<DrawItem> items;
     float dim = 0.f;
     bool visible = false;
+
+    // Controller cursor (right stick), in logical window pixels.
+    bool cursor = false;
+    QPointF cursorPos;
+    float cursorAlpha = 0.f;
+    float cursorPress = 0.f;
 };
 
 class Overlay
@@ -110,6 +116,12 @@ public:
     bool hitTest(QPointF pt, float winW, float winH, int& dsX, int& dsY);
     void setHover(QPointF pt, bool inside);
     void setPressed(bool pressed);
+
+    // Controller cursor: stick axes in -1..1. Returns true and DS coords when
+    // the cursor is over a panel.
+    void stickInput(float ax, float ay, float dt, float winW, float winH, qint64 nowMs);
+    bool cursorTarget(float winW, float winH, int& dsX, int& dsY);
+    void setCursorPressed(bool pressed);
 
     void toggleVisibility(qint64 nowMs);
     void teach(const QString& layoutId);
@@ -147,6 +159,12 @@ private:
     bool pressed = false;
     float pressAnim = 0.f;
 
+    bool cursorActive = false;
+    QPointF cursorPos{-1, -1};
+    qint64 cursorLastMs = 0;
+    float cursorAlpha = 0.f;
+    bool cursorPressed = false;
+
     bool snapshotRequested = false;
     QString message;
 
@@ -158,6 +176,7 @@ private:
     const Layout& activeLayout(int index) const;
     std::vector<QRectF> placePanels(const Layout& layout, float winW, float winH) const;
     bool wantVisible(qint64 nowMs) const;
+    bool hitTestLocked(QPointF pt, float winW, float winH, int& dsX, int& dsY);
     static int distance(const Thumb& a, const Thumb& b);
 };
 

@@ -69,7 +69,8 @@ static constexpr std::initializer_list<int> hk_general =
     HK_VolumeUp,
     HK_VolumeDown,
     HK_AudioMuteToggle,
-    HK_TouchOverlayToggle
+    HK_TouchOverlayToggle,
+    HK_TouchOverlayTap
 };
 
 static constexpr std::initializer_list<const char*> hk_general_labels =
@@ -91,7 +92,8 @@ static constexpr std::initializer_list<const char*> hk_general_labels =
     "DSi Volume up",
     "DSi Volume down",
     "Toggle audio mute",
-    "Show/hide touch overlay"
+    "Show/hide touch overlay",
+    "Touch overlay: tap at cursor"
 };
 
 static_assert(hk_general.size() == hk_general_labels.size());

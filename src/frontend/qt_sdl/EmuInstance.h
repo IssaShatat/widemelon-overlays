@@ -59,6 +59,7 @@ enum
     HK_GuitarGripYellow,
     HK_GuitarGripBlue,
     HK_TouchOverlayToggle,
+    HK_TouchOverlayTap,
     HK_MAX
 };
 

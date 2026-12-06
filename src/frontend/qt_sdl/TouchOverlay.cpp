@@ -43,6 +43,8 @@ constexpr qint64 kUntaughtLingerMs = 5000;
 constexpr float kFadeInPerSec = 1.f / 0.18f;
 constexpr float kFadeOutPerSec = 1.f / 0.14f;
 constexpr float kMargin = 0.035f;     // window edge margin, fraction of height
+constexpr float kStickDeadzone = 0.22f;
+constexpr qint64 kCursorIdleMs = 4000;
 
 QColor parseColor(const QJsonValue& v, const QColor& fallback)
 {
@@ -467,7 +469,16 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
     if (alpha < goal) alpha = std::min(goal, alpha + dt * kFadeInPerSec);
     else alpha = std::max(goal, alpha - dt * kFadeOutPerSec);
 
-    const float pressGoal = pressed ? 1.f : 0.f;
+    const bool cursorShown = cursorActive && (nowMs - cursorLastMs) < kCursorIdleMs;
+    if (!cursorShown) cursorActive = false;
+    const float cursorGoal = cursorShown && alpha > 0.3f ? 1.f : 0.f;
+    cursorAlpha += (cursorGoal - cursorAlpha) * std::min(1.f, dt * 14.f);
+
+    const bool anyPressed = pressed || (cursorShown && cursorPressed);
+    const QPointF pointer = cursorShown ? cursorPos : hoverPt;
+    const bool pointerInside = cursorShown || hoverInside;
+
+    const float pressGoal = anyPressed ? 1.f : 0.f;
     pressAnim += (pressGoal - pressAnim) * std::min(1.f, dt * 25.f);
 
     if (alpha <= 0.001f) return f;
@@ -481,13 +492,13 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
     for (size_t i = 0; i < rects.size(); i++)
     {
         // Small stagger so groups of buttons settle one after another.
-        const float ai = easeOutCubic(std::clamp(alpha * 1.25f - (float)i * 0.06f, 0.f, 1.f));
-        if (ai <= 0.f) continue;
+        const float itemAlpha = easeOutCubic(std::clamp(alpha * 1.25f - (float)i * 0.06f, 0.f, 1.f));
+        if (itemAlpha <= 0.f) continue;
 
         QRectF r = rects[i];
-        const bool hovered = hoverInside && r.contains(hoverPt);
-        const float scale = 0.95f + 0.05f * ai - (hovered ? 0.015f * pressAnim : 0.f);
-        const QPointF c = r.center() + QPointF(0, (1.f - ai) * 18.f);
+        const bool hovered = pointerInside && r.contains(pointer);
+        const float scale = 0.95f + 0.05f * itemAlpha - (hovered ? 0.015f * pressAnim : 0.f);
+        const QPointF c = r.center() + QPointF(0, (1.f - itemAlpha) * 18.f);
         r = QRectF(c.x() - r.width() * scale * 0.5, c.y() - r.height() * scale * 0.5,
                    r.width() * scale, r.height() * scale);
 
@@ -495,18 +506,69 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
         item.dst = r;
         item.src = layout.panels[i].src;
         item.radius = layout.panels[i].radius * (winH / 1080.f);
-        item.alpha = ai;
+        item.alpha = itemAlpha;
         item.hover = hovered ? 1.f : 0.f;
         item.press = hovered ? pressAnim : 0.f;
         item.accent = layout.panels[i].accent;
         f.items.push_back(item);
     }
+
+    if (cursorAlpha > 0.01f)
+    {
+        f.cursor = true;
+        f.cursorPos = cursorPos;
+        f.cursorAlpha = cursorAlpha * easeOutCubic(alpha);
+        f.cursorPress = cursorPressed ? 1.f : 0.f;
+    }
     return f;
+}
+
+void Overlay::stickInput(float ax, float ay, float dt, float winW, float winH, qint64 nowMs)
+{
+    QMutexLocker locker(&lock);
+    const float mag = std::sqrt(ax * ax + ay * ay);
+    if (mag < kStickDeadzone || alpha < 0.3f) return;
+
+    if (!cursorActive || cursorPos.x() < 0)
+    {
+        // Start on the first panel so the cursor appears where it is useful.
+        const Layout& layout = activeLayout(shownLayout);
+        const std::vector<QRectF> rects = placePanels(layout, winW, winH);
+        cursorPos = rects.empty() ? QPointF(winW * 0.5, winH * 0.5) : rects.front().center();
+    }
+    cursorActive = true;
+    cursorLastMs = nowMs;
+    hoverInside = false;
+
+    // Response curve: precise near the centre, quick at full tilt.
+    const float t = (mag - kStickDeadzone) / (1.f - kStickDeadzone);
+    const float speed = winH * (0.25f + 1.35f * t * t); // logical px per second
+    cursorPos += QPointF(ax / mag * speed * dt, ay / mag * speed * dt);
+    cursorPos.setX(std::clamp(cursorPos.x(), 0.0, (double)winW));
+    cursorPos.setY(std::clamp(cursorPos.y(), 0.0, (double)winH));
+}
+
+bool Overlay::cursorTarget(float winW, float winH, int& dsX, int& dsY)
+{
+    QMutexLocker locker(&lock);
+    if (!cursorActive) return false;
+    return hitTestLocked(cursorPos, winW, winH, dsX, dsY);
+}
+
+void Overlay::setCursorPressed(bool p)
+{
+    QMutexLocker locker(&lock);
+    cursorPressed = p;
 }
 
 bool Overlay::hitTest(QPointF pt, float winW, float winH, int& dsX, int& dsY)
 {
     QMutexLocker locker(&lock);
+    return hitTestLocked(pt, winW, winH, dsX, dsY);
+}
+
+bool Overlay::hitTestLocked(QPointF pt, float winW, float winH, int& dsX, int& dsY)
+{
     if (alpha < 0.5f) return false;
     const Layout& layout = activeLayout(shownLayout);
     const std::vector<QRectF> rects = placePanels(layout, winW, winH);
@@ -530,8 +592,10 @@ bool Overlay::hitTest(QPointF pt, float winW, float winH, int& dsX, int& dsY)
 void Overlay::setHover(QPointF pt, bool inside)
 {
     QMutexLocker locker(&lock);
+    if (inside && cursorActive && (pt - hoverPt).manhattanLength() < 3) return; // jitter
     hoverPt = pt;
     hoverInside = inside;
+    if (inside) cursorActive = false; // the mouse takes over from the stick
 }
 
 void Overlay::setPressed(bool p)

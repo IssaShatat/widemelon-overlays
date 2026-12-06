@@ -269,6 +269,8 @@ private:
     GLuint overlaySourceFramebuffer = 0;
     GLuint overlayFullFramebuffer = 0, overlayFullTexture = 0;
     unsigned overlayFrameCounter = 0;
+    qint64 overlayLastStickMs = 0;
+    bool overlayStickTouching = false;
 
     void readTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight, void* out);
     void drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int sourceHeight,

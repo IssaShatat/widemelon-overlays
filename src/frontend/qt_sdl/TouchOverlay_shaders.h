@@ -48,7 +48,7 @@ uniform float uAlpha;
 uniform float uHover;
 uniform float uPress;
 uniform vec4 uAccent;
-uniform int uMode;      // 0 = shadow and glow, 1 = panel content, 2 = backdrop dim
+uniform int uMode;      // 0 = shadow and glow, 1 = panel content, 2 = backdrop dim, 3 = cursor
 
 smooth in vec2 fPixel;
 
@@ -72,6 +72,20 @@ void main()
     vec2 halfSize = uBox.zw * 0.5;
     vec2 center = uBox.xy + halfSize;
     float r = min(uRadius, min(halfSize.x, halfSize.y));
+
+    if (uMode == 3)
+    {
+        // Controller cursor: a bright ring with a soft halo; it tightens when pressed.
+        float radius = halfSize.x * (0.42 - 0.08 * uPress);
+        float dist = length(fPixel - center);
+        float ring = 1.0 - smoothstep(1.2, 2.6, abs(dist - radius));
+        float halo = exp(-max(dist - radius, 0.0) / 9.0) * 0.45;
+        float core = (1.0 - smoothstep(radius * 0.18, radius * 0.18 + 1.5, dist)) * 0.9;
+        float a = clamp(ring + halo * (1.0 - ring) + core, 0.0, 1.0) * uAlpha;
+        vec3 col = mix(uAccent.rgb, vec3(1.0), ring * 0.7 + core);
+        oColor = vec4(col * a, a);
+        return;
+    }
 
     if (uMode == 0)
     {

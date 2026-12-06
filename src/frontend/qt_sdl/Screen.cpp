@@ -1484,6 +1484,37 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         if (overlay->wantsFullFrame()) overlay->submitFullFrame(pixels.data());
     }
 
+    // Right stick drives an on-screen cursor; the "tap at cursor" hotkey touches.
+    // This runs on the emulator thread, which also owns the SDL joystick.
+    {
+        const float dt = overlayLastStickMs ? std::clamp((now - overlayLastStickMs) / 1000.f, 0.f, 0.1f) : 0.f;
+        overlayLastStickMs = now;
+        if (SDL_Joystick* joy = emuInstance->getJoystick())
+        {
+            const int axes = SDL_JoystickNumAxes(joy);
+            if (axes > 3)
+            {
+                const float ax = SDL_JoystickGetAxis(joy, 2) / 32767.f;
+                const float ay = SDL_JoystickGetAxis(joy, 3) / 32767.f;
+                overlay->stickInput(ax, ay, dt, logicalWidth, logicalHeight, now);
+            }
+        }
+
+        const bool tapDown = emuInstance->inputHotkeyDown(HK_TouchOverlayTap);
+        int dsX, dsY;
+        if (tapDown && overlay->cursorTarget(logicalWidth, logicalHeight, dsX, dsY))
+        {
+            emuInstance->touchScreen(dsX, dsY);
+            overlayStickTouching = true;
+        }
+        else if (overlayStickTouching)
+        {
+            emuInstance->releaseScreen();
+            overlayStickTouching = false;
+        }
+        overlay->setCursorPressed(tapDown);
+    }
+
     const QString message = overlay->lastMessage();
     if (!message.isEmpty())
         emuInstance->osdAddMessage(0, "%s", message.toUtf8().constData());
@@ -1533,6 +1564,19 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
 
         glUniform1i(overlayModeULoc, 1);
         glUniform4f(overlayRectULoc, d.x(), d.y(), d.width(), d.height());
+        glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
+    }
+
+    if (frame.cursor)
+    {
+        const float size = std::max(28.f, logicalHeight * 0.045f);
+        const QPointF c = frame.cursorPos;
+        glUniform1i(overlayModeULoc, 3);
+        glUniform4f(overlayBoxULoc, c.x() - size, c.y() - size, size * 2, size * 2);
+        glUniform4f(overlayRectULoc, c.x() - size, c.y() - size, size * 2, size * 2);
+        glUniform1f(overlayAlphaULoc, frame.cursorAlpha);
+        glUniform1f(overlayPressULoc, frame.cursorPress);
+        glUniform4f(overlayAccentULoc, 0.55f, 0.75f, 1.f, 1.f);
         glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
     }
 
