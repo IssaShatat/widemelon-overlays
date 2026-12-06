@@ -45,6 +45,8 @@
 #include <QVector>
 #include <QCommandLineParser>
 #include <QDesktopServices>
+#include <QDateTime>
+#include <QUrl>
 #include <QFileInfo>
 #include <QGraphicsDropShadowEffect>
 #include <QIcon>
@@ -587,6 +589,55 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actShowOSD = menu->addAction("Show OSD");
             actShowOSD->setCheckable(true);
             connect(actShowOSD, &QAction::triggered, this, &MainWindow::onChangeShowOSD);
+
+            menu->addSeparator();
+            {
+                QMenu* submenu = menu->addMenu("Touch overlay");
+
+                actTouchOverlay = submenu->addAction("Enable touch overlay");
+                actTouchOverlay->setCheckable(true);
+                connect(actTouchOverlay, &QAction::triggered, this, &MainWindow::onChangeTouchOverlay);
+
+                QAction* actShowHide = submenu->addAction("Show/hide now");
+                connect(actShowHide, &QAction::triggered, this, &MainWindow::onTouchOverlayToggled);
+
+                submenu->addSeparator();
+
+                // Filled from the overlay's layouts each time it opens, so edits
+                // to overlay_layouts.json show up after a restart.
+                menuTouchOverlayTeach = submenu->addMenu("Teach this screen as");
+                connect(menuTouchOverlayTeach, &QMenu::aboutToShow, this, [this] {
+                    menuTouchOverlayTeach->clear();
+                    TouchOverlay::Overlay* overlay = panel ? panel->touchOverlay() : nullptr;
+                    if (!overlay) return;
+                    for (const auto& [id, label] : overlay->layoutChoices())
+                    {
+                        if (id == "generic") continue;
+                        QAction* act = menuTouchOverlayTeach->addAction(label);
+                        const QString layoutId = id;
+                        connect(act, &QAction::triggered, this, [this, layoutId] {
+                            if (panel && panel->touchOverlay()) panel->touchOverlay()->teach(layoutId);
+                        });
+                    }
+                });
+
+                QAction* actForget = submenu->addAction("Forget taught screens");
+                connect(actForget, &QAction::triggered, this, [this] {
+                    if (panel && panel->touchOverlay()) panel->touchOverlay()->forgetAll();
+                });
+
+                submenu->addSeparator();
+
+                QAction* actSnapshot = submenu->addAction("Save touchscreen snapshot");
+                connect(actSnapshot, &QAction::triggered, this, [this] {
+                    if (panel && panel->touchOverlay()) panel->touchOverlay()->requestSnapshot();
+                });
+
+                QAction* actFolder = submenu->addAction("Open overlay folder");
+                connect(actFolder, &QAction::triggered, this, [] {
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(emuDirectory + "/overlay"));
+                });
+            }
         }
         {
             QMenu * menu = menubar->addMenu("Config");
@@ -751,6 +802,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
         actScreenFiltering->setChecked(windowCfg.GetBool("ScreenFilter"));
         actShowOSD->setChecked(showOSD);
+        actTouchOverlay->setChecked(windowCfg.GetBool("TouchOverlay"));
 
         actLimitFramerate->setChecked(emuInstance->doLimitFPS);
         actAudioSync->setChecked(emuInstance->doAudioSync);
@@ -2446,6 +2498,18 @@ void MainWindow::onChangeShowOSD(bool checked)
     showOSD = checked;
     panel->osdSetEnabled(showOSD);
     windowCfg.SetBool("ShowOSD", showOSD);
+}
+
+void MainWindow::onChangeTouchOverlay(bool checked)
+{
+    windowCfg.SetBool("TouchOverlay", checked);
+    emit screenLayoutChange();
+}
+
+void MainWindow::onTouchOverlayToggled()
+{
+    if (panel && panel->touchOverlay() && panel->touchOverlayActive())
+        panel->touchOverlay()->toggleVisibility(QDateTime::currentMSecsSinceEpoch());
 }
 
 void MainWindow::onChangeLimitFramerate(bool checked)

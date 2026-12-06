@@ -33,6 +33,7 @@
 #include "glad/glad.h"
 #include "ScreenLayout.h"
 #include "PhoneFramePacer.h"
+#include "TouchOverlay.h"
 #include "duckstation/gl/context.h"
 
 
@@ -73,6 +74,9 @@ public:
 
     virtual void drawScreen() {}// = 0;
 
+    TouchOverlay::Overlay* touchOverlay() { return overlay.get(); }
+    bool touchOverlayActive() const { return overlaySupported && overlayEnabled; }
+
 private slots:
     void onScreenLayoutChanged();
     void onAutoScreenSizingChanged(int sizing);
@@ -99,6 +103,11 @@ protected:
     int numScreens;
 
     bool touching = false;
+
+    std::unique_ptr<TouchOverlay::Overlay> overlay;
+    bool overlaySupported = false;
+    bool overlayEnabled = false;
+    bool overlayTouching = false;
 
     bool mouseHide;
     int mouseHideDelay;
@@ -251,6 +260,19 @@ private:
     PhoneFramePacer phoneFramePacer;
 
     void capturePhoneFrame(GLuint sourceTexture, int sourceWidth, int sourceHeight);
+
+    GLuint overlayShader = 0;
+    GLint overlayScreenSizeULoc = -1, overlayRectULoc = -1, overlayBoxULoc = -1;
+    GLint overlaySrcULoc = -1, overlayRadiusULoc = -1, overlayAlphaULoc = -1;
+    GLint overlayHoverULoc = -1, overlayPressULoc = -1, overlayAccentULoc = -1;
+    GLint overlayModeULoc = -1;
+    GLuint overlaySourceFramebuffer = 0;
+    GLuint overlayFullFramebuffer = 0, overlayFullTexture = 0;
+    unsigned overlayFrameCounter = 0;
+
+    void readTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight, void* out);
+    void drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int sourceHeight,
+                          float logicalWidth, float logicalHeight);
 
     void osdRenderItem(OSDItem* item) override;
     void osdDeleteItem(OSDItem* item) override;

@@ -44,6 +44,7 @@
 
 #include "main_shaders.h"
 #include "OSD_shaders.h"
+#include "TouchOverlay_shaders.h"
 #include "font.h"
 #include "version.h"
 
@@ -86,7 +87,10 @@ ScreenPanel::ScreenPanel(QWidget* parent) : QWidget(parent)
 
     osdEnabled = false;
     osdID = 1;
-    
+
+    overlay = std::make_unique<TouchOverlay::Overlay>();
+    overlay->setDirectory(emuDirectory + "/overlay");
+
     loadConfig();
     setFilter(mainWindow->getWindowConfig().GetBool("ScreenFilter"));
 
@@ -132,6 +136,7 @@ void ScreenPanel::loadConfig()
     integerScaling = cfg.GetBool("IntegerScaling");
     screenAspectTop = cfg.GetInt("ScreenAspectTop");
     screenAspectBot = cfg.GetInt("ScreenAspectBot");
+    overlayEnabled = cfg.GetBool("TouchOverlay");
 }
 
 void ScreenPanel::setFilter(bool filter)
@@ -195,7 +200,10 @@ void ScreenPanel::setupScreenLayout()
 int ScreenPanel::effectiveScreenSizing() const
 {
     PhoneBridgeManager* bridge = emuInstance ? emuInstance->getPhoneBridge() : nullptr;
-    return bridge && bridge->hasUsableClient() ? screenSizing_TopOnly : screenSizing;
+    if (bridge && bridge->hasUsableClient()) return screenSizing_TopOnly;
+    // The touch overlay draws the touchscreen itself, over a full-window top screen.
+    if (touchOverlayActive()) return screenSizing_TopOnly;
+    return screenSizing;
 }
 
 QSize ScreenPanel::screenGetMinSize(int factor = 1)
@@ -275,6 +283,19 @@ void ScreenPanel::mousePressEvent(QMouseEvent* event)
     int x = event->pos().x();
     int y = event->pos().y();
 
+    if (touchOverlayActive())
+    {
+        int dsX, dsY;
+        if (overlay->hitTest(QPointF(event->pos()), width(), height(), dsX, dsY))
+        {
+            touching = true;
+            overlayTouching = true;
+            overlay->setPressed(true);
+            emuInstance->touchScreen(dsX, dsY);
+        }
+        return;
+    }
+
     if (layout.GetTouchCoords(x, y, false))
     {
         touching = true;
@@ -293,6 +314,11 @@ void ScreenPanel::mouseReleaseEvent(QMouseEvent* event)
         touching = false;
         emuInstance->releaseScreen();
     }
+    if (overlayTouching)
+    {
+        overlayTouching = false;
+        overlay->setPressed(false);
+    }
 }
 
 void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
@@ -301,9 +327,21 @@ void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
 
     showCursor();
 
+    if (touchOverlayActive())
+        overlay->setHover(QPointF(event->pos()), true);
+
     if (!emuInstance->emuIsActive()) return;
     //if (!(event->buttons() & Qt::LeftButton)) return;
     if (!touching) return;
+
+    if (overlayTouching)
+    {
+        // Dragging stays on the overlay: follow the pointer while it is on a panel.
+        int dsX, dsY;
+        if (overlay->hitTest(QPointF(event->pos()), width(), height(), dsX, dsY))
+            emuInstance->touchScreen(dsX, dsY);
+        return;
+    }
 
     int x = event->pos().x();
     int y = event->pos().y();
@@ -409,6 +447,8 @@ bool ScreenPanel::event(QEvent* event)
         mainWindow->onFocusIn();
     else if (event->type() == QEvent::FocusOut)
         mainWindow->onFocusOut();
+    else if (event->type() == QEvent::Leave && overlay)
+        overlay->setHover(QPointF(), false);
 
     return QWidget::event(event);
 }
@@ -889,6 +929,7 @@ ScreenPanelGL::ScreenPanelGL(QWidget* parent) : ScreenPanel(parent)
     setAttribute(Qt::WA_PaintOnScreen, true);
     setAttribute(Qt::WA_KeyCompression, false);
     setFocusPolicy(Qt::StrongFocus);
+    overlaySupported = true;
     setMinimumSize(screenGetMinSize());
 
     glInited = false;
@@ -1048,6 +1089,36 @@ void ScreenPanelGL::initOpenGL()
     glEnableVertexAttribArray(0); // position
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void*)(0));
 
+    // touch overlay
+    OpenGL::CompileVertexFragmentProgram(overlayShader,
+                                         kTouchOverlayVS, kTouchOverlayFS,
+                                         "TouchOverlayShader",
+                                         {{"vPosition", 0}},
+                                         {{"oColor", 0}});
+    glUseProgram(overlayShader);
+    glUniform1i(glGetUniformLocation(overlayShader, "ScreenTex"), 0);
+    overlayScreenSizeULoc = glGetUniformLocation(overlayShader, "uScreenSize");
+    overlayRectULoc = glGetUniformLocation(overlayShader, "uRect");
+    overlayBoxULoc = glGetUniformLocation(overlayShader, "uBox");
+    overlaySrcULoc = glGetUniformLocation(overlayShader, "uSrc");
+    overlayRadiusULoc = glGetUniformLocation(overlayShader, "uRadius");
+    overlayAlphaULoc = glGetUniformLocation(overlayShader, "uAlpha");
+    overlayHoverULoc = glGetUniformLocation(overlayShader, "uHover");
+    overlayPressULoc = glGetUniformLocation(overlayShader, "uPress");
+    overlayAccentULoc = glGetUniformLocation(overlayShader, "uAccent");
+    overlayModeULoc = glGetUniformLocation(overlayShader, "uMode");
+
+    glGenTextures(1, &overlayFullTexture);
+    glBindTexture(GL_TEXTURE_2D, overlayFullTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 192, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &overlaySourceFramebuffer);
+    glGenFramebuffers(1, &overlayFullFramebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, overlayFullFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, overlayFullTexture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
     // splash logo texture
     QImage logo = splashLogo.scaled(kLogoWidth*2, kLogoWidth*2).toImage();
     GLuint tex;
@@ -1102,6 +1173,12 @@ void ScreenPanelGL::deinitOpenGL()
     glDeleteTextures(1, &logoTexture);
 
     glDeleteProgram(osdShader);
+
+    glDeleteProgram(overlayShader);
+    glDeleteFramebuffers(1, &overlaySourceFramebuffer);
+    glDeleteFramebuffers(1, &overlayFullFramebuffer);
+    glDeleteTextures(1, &overlayFullTexture);
+    overlayShader = overlaySourceFramebuffer = overlayFullFramebuffer = overlayFullTexture = 0;
 
 
     glContext->DoneCurrent();
@@ -1231,6 +1308,10 @@ void ScreenPanelGL::drawScreen()
         }
 
         screenSettingsLock.unlock();
+
+        if (touchOverlayActive() && phoneSourceTexture != 0)
+            drawTouchOverlay(phoneSourceTexture, phoneSourceWidth, phoneSourceHeight,
+                             w / factor, h / factor);
     }
 
     osdUpdate();
@@ -1323,6 +1404,143 @@ void ScreenPanelGL::drawScreen()
     }
 
     glContext->SwapBuffers();
+}
+
+void ScreenPanelGL::readTouchscreen(GLuint sourceTexture, int sourceWidth, int sourceHeight, void* out)
+{
+    GLint oldReadFramebuffer = 0, oldDrawFramebuffer = 0, oldReadBuffer = 0, oldDrawBuffer = 0;
+    GLint oldPackBuffer = 0, oldPackAlignment = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFramebuffer);
+    glGetIntegerv(GL_READ_BUFFER, &oldReadBuffer);
+    glGetIntegerv(GL_DRAW_BUFFER, &oldDrawBuffer);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &oldPackBuffer);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &oldPackAlignment);
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, overlaySourceFramebuffer);
+    glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, sourceTexture, 0, 1);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, overlayFullFramebuffer);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+
+    // Same native-region crop as the phone capture: the touchscreen is the
+    // centred 4:3 part of the (possibly wider, possibly upscaled) layer.
+    const int scale = std::max(1, sourceHeight / 192);
+    const int nativeWidth = std::min(sourceWidth, 256 * scale);
+    const int sourceX = std::max(0, (sourceWidth - nativeWidth) / 2);
+    glBlitFramebuffer(sourceX, 0, sourceX + nativeWidth, sourceHeight,
+                      0, 0, 256, 192, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, overlayFullFramebuffer);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, 256, 192, GL_BGRA, GL_UNSIGNED_BYTE, out);
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, oldPackAlignment);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFramebuffer);
+    glReadBuffer(oldReadBuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDrawFramebuffer);
+    glDrawBuffer(oldDrawBuffer);
+}
+
+void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int sourceHeight,
+                                     float logicalWidth, float logicalHeight)
+{
+    if (!overlay || !overlayShader) return;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // Recognise the current touchscreen a few times a second. A full readback
+    // is small (192 KiB) and is box-filtered on the CPU into the thumbnail.
+    if ((overlayFrameCounter++ % 4) == 0 || overlay->wantsFullFrame())
+    {
+        static thread_local std::vector<uint32_t> pixels(256 * 192);
+        readTouchscreen(sourceTexture, sourceWidth, sourceHeight, pixels.data());
+
+        uint32_t thumb[TouchOverlay::kThumbW * TouchOverlay::kThumbH];
+        constexpr int bx = 256 / TouchOverlay::kThumbW, by = 192 / TouchOverlay::kThumbH;
+        for (int ty = 0; ty < TouchOverlay::kThumbH; ty++)
+        {
+            for (int tx = 0; tx < TouchOverlay::kThumbW; tx++)
+            {
+                unsigned r = 0, g = 0, b = 0;
+                for (int y = 0; y < by; y++)
+                {
+                    const uint32_t* row = &pixels[(ty * by + y) * 256 + tx * bx];
+                    for (int x = 0; x < bx; x++)
+                    {
+                        b += row[x] & 0xFF;
+                        g += (row[x] >> 8) & 0xFF;
+                        r += (row[x] >> 16) & 0xFF;
+                    }
+                }
+                const unsigned n = bx * by;
+                thumb[ty * TouchOverlay::kThumbW + tx] = 0xFF000000u | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+            }
+        }
+        overlay->submitThumbnail(thumb, now);
+        if (overlay->wantsFullFrame()) overlay->submitFullFrame(pixels.data());
+    }
+
+    const QString message = overlay->lastMessage();
+    if (!message.isEmpty())
+        emuInstance->osdAddMessage(0, "%s", message.toUtf8().constData());
+
+    const TouchOverlay::Frame frame = overlay->frame(logicalWidth, logicalHeight, now);
+    if (!frame.visible) return;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glUseProgram(overlayShader);
+    glUniform2f(overlayScreenSizeULoc, logicalWidth, logicalHeight);
+
+    glBindBuffer(GL_ARRAY_BUFFER, osdVertexBuffer);
+    glBindVertexArray(osdVertexArray);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, sourceTexture);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    if (frame.dim > 0.f)
+    {
+        glUniform1i(overlayModeULoc, 2);
+        glUniform1f(overlayAlphaULoc, frame.dim);
+        glUniform4f(overlayRectULoc, 0.f, 0.f, logicalWidth, logicalHeight);
+        glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
+    }
+
+    for (const TouchOverlay::DrawItem& item : frame.items)
+    {
+        const QRectF& d = item.dst;
+        glUniform4f(overlayBoxULoc, d.x(), d.y(), d.width(), d.height());
+        glUniform4f(overlaySrcULoc, item.src.x(), item.src.y(), item.src.width(), item.src.height());
+        glUniform1f(overlayRadiusULoc, item.radius);
+        glUniform1f(overlayAlphaULoc, item.alpha);
+        glUniform1f(overlayHoverULoc, item.hover);
+        glUniform1f(overlayPressULoc, item.press);
+        glUniform4f(overlayAccentULoc, item.accent.redF(), item.accent.greenF(), item.accent.blueF(), 1.f);
+
+        // Shadow and glow extend past the panel.
+        const float pad = 48.f;
+        glUniform1i(overlayModeULoc, 0);
+        glUniform4f(overlayRectULoc, d.x() - pad, d.y() - pad, d.width() + 2 * pad, d.height() + 2 * pad);
+        glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
+
+        glUniform1i(overlayModeULoc, 1);
+        glUniform4f(overlayRectULoc, d.x(), d.y(), d.width(), d.height());
+        glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
+    }
+
+    glDisable(GL_BLEND);
+    const GLint filter = this->filter ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, filter);
+    glUseProgram(0);
 }
 
 void ScreenPanelGL::capturePhoneFrame(GLuint sourceTexture, int sourceWidth, int sourceHeight)

@@ -1,0 +1,87 @@
+# Copyright (C) 2026 WideMelon contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Windows build (touch overlay)
+
+on:
+  push:
+    branches: [touch-overlay, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-overlay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_MAX_CONCURRENCY: 3
+      MELONDS_GIT_BRANCH: ${{ github.ref }}
+      MELONDS_GIT_HASH: ${{ github.sha }}
+      MELONDS_BUILD_PROVIDER: GitHub Actions
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Set up Visual Studio
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Version
+        id: version
+        run: |
+          base=$(sed -n 's/^set(WIDEMELON_VERSION "\([0-9.]*\)")/\1/p' CMakeLists.txt)
+          echo "version=$base-overlay.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - name: Check out pinned vcpkg
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/vcpkg
+          ref: 9b965a116838c6cdcd36bca60d1b81b030c8ab8d
+          path: .deps/vcpkg
+      - name: Restore dependencies and sources
+        uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: |
+            .deps/vcpkg/downloads
+            build/native/vcpkg_installed
+          key: native-windows-2025-x64-windows-static-release-${{ hashFiles('vcpkg.json', 'cmake/overlay-ports/**', 'cmake/overlay-triplets/**') }}
+          restore-keys: native-windows-2025-x64-windows-static-release-
+      - name: Configure
+        run: |
+          cmake --preset release-windows-x86_64 -B build/native \
+            -DVCPKG_ROOT="$GITHUB_WORKSPACE/.deps/vcpkg" \
+            -DUSE_RECOMMENDED_TRIPLETS=OFF \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-release \
+            -DVCPKG_HOST_TRIPLET=x64-windows-static-release \
+            -DENABLE_LTO_RELEASE=OFF -DMELONDS_EMBED_BUILD_INFO=ON
+      - name: Save dependencies and sources
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .deps/vcpkg/downloads
+            build/native/vcpkg_installed
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Build application
+        run: cmake --build build/native --parallel 3
+      - name: Package application
+        run: python scripts/package-native.py "${{ steps.version.outputs.version }}" windows-x86_64 x64-windows-static-release
+      - name: Upload Windows application
+        uses: actions/upload-artifact@v7
+        with:
+          name: WideMelon-${{ steps.version.outputs.version }}-Windows-x86_64
+          path: dist/WideMelon-${{ steps.version.outputs.version }}-Windows-x86_64.exe
+          if-no-files-found: error
+          retention-days: 30

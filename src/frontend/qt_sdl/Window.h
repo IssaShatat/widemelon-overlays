@@ -176,6 +176,8 @@ private slots:
     void onOpenNewWindow();
     void onChangeScreenFiltering(bool checked);
     void onChangeShowOSD(bool checked);
+    void onChangeTouchOverlay(bool checked);
+    void onTouchOverlayToggled();
     void onChangeLimitFramerate(bool checked);
     void onChangeAudioSync(bool checked);
 
@@ -309,6 +311,8 @@ public:
     QAction* actNewWindow;
     QAction* actScreenFiltering;
     QAction* actShowOSD;
+    QAction* actTouchOverlay;
+    QMenu* menuTouchOverlayTeach;
     QAction* actLimitFramerate;
     QAction* actAudioSync;
 
