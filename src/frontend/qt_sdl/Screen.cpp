@@ -148,6 +148,7 @@ void ScreenPanel::loadConfig()
         TouchOverlay::Options o;
         o.scale = sizes[std::clamp(cfg.GetInt("TouchOverlaySize"), 0, 3)];
         o.mirror = cfg.GetInt("TouchOverlaySide") == 1;
+        o.battleButtons = cfg.GetBool("TouchOverlayBattle");
         overlay->setOptions(o);
     }
 }
@@ -1517,7 +1518,7 @@ void ScreenPanelGL::pollOverlayController(float logicalWidth, float logicalHeigh
     const melonDS::u32 keys = emuInstance->getInputMask();
     overlay->noteMovement((keys & 0x030) != 0x030, (keys & 0x0C0) != 0x0C0, dt);
 
-    emuInstance->zoomAllowed.store(!zoomExploreOnly || overlay->exploring(), std::memory_order_relaxed);
+    emuInstance->zoomAllowed.store(!zoomExploreOnly || overlay->exploring(now), std::memory_order_relaxed);
 
     if (overlayStickEnabled)
     {
@@ -1591,11 +1592,12 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
     GLint oldReadFramebuffer = 0, oldDrawFramebuffer = 0, oldReadBuffer = 0, oldDrawBuffer = 0;
     GLint oldPackBuffer = 0, oldPackAlignment = 0;
 
-    // Recognise the current touchscreen a few times a second. The readback
-    // goes through two PBOs, so it never stalls the frame; a snapshot reads
-    // synchronously for an exact picture.
+    // Look at the current touchscreen every other frame, so battle buttons
+    // follow their menus closely. The readback goes through two PBOs, so it
+    // never stalls the frame; a snapshot reads synchronously for an exact
+    // picture.
     const bool snapshot = overlay->wantsFullFrame();
-    if ((overlayFrameCounter++ % 4) == 0 || snapshot)
+    if ((overlayFrameCounter++ % 2) == 0 || snapshot)
     {
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFramebuffer);
@@ -1664,6 +1666,7 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
                     thumb[ty * TouchOverlay::kThumbW + tx] = 0xFF000000u | ((r / n) << 16) | ((g / n) << 8) | (b / n);
                 }
             }
+            overlay->submitScreen(pixels.data(), now);
             overlay->submitThumbnail(thumb, now);
             if (snapshot) overlay->submitFullFrame(pixels.data());
         }

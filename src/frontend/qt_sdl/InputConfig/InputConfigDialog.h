@@ -101,7 +101,7 @@ static constexpr ModFunction hk_mods[] =
     {HK_ZoomReset, "Reset zoom", "Back to the game's own view."},
     {HK_TouchOverlayToggle, "Show / hide touch screen", "Brings the touch screen up, or puts it away."},
     {HK_TouchOverlayTap, "Tap at the pointer", "Touches where the right-stick pointer is."},
-    {HK_TouchOverlayStyle, "Change this screen's style", "Steps through side panel, corner, battle buttons, large and hidden."},
+    {HK_TouchOverlayStyle, "Change this screen's style", "Steps through side panel, small corner, large and hidden."},
     {HK_TouchOverlayTeachHide, "Hide on this screen", "Keeps the touch screen away whenever this screen is up."},
     {HK_FastForward, "Fast forward", "Hold to speed the game up."},
     {HK_FastForwardToggle, "Fast forward on / off", "Keeps the game sped up until pressed again."},

@@ -55,7 +55,7 @@ constexpr int kMaxLayouts = 64;
 constexpr int kMaxPanels = 16;
 constexpr qint64 kMaxFileSize = 4 * 1024 * 1024;
 constexpr int kLayoutFileVersion = 3;
-constexpr int kBlankFrames = 2;            // thumbnails in a row before a blank screen hides the panel
+constexpr int kBlankFrames = 3;            // thumbnails in a row before a blank screen hides the panel
 
 // Walking: a direction held for kHoldStart counts; once both axes have
 // kWalkNeeded seconds on the same screen, that screen is the exploration screen.
@@ -137,6 +137,116 @@ QString currentStyleName(const QString& id)
     return id;
 }
 
+// ---- Screen checks for the automatic styles ----
+//
+// A cut-out style is only right for the one screen it was measured on, so it
+// is tied to a check of that screen's pixels rather than to the thumbnail
+// match, which is deliberately tolerant. When a check does not pass (another
+// screen, or a hack that redrew this one), the ordinary styles apply, and those
+// show the touchscreen whole.
+
+constexpr qint64 kAutoHoldMs = 350;   // nothing is shown this long after a battle menu goes
+constexpr qint64 kBattleMs = 30000;   // a battle is taken to go on this long after its last menu
+constexpr int kAutoConfirm = 2;       // readbacks in a row before an automatic style comes up
+
+struct Rgb { int r, g, b; };
+
+inline Rgb pixelAt(const uint32_t* px, int x, int y)
+{
+    const uint32_t c = px[std::clamp(y, 0, 191) * 256 + std::clamp(x, 0, 255)];
+    return Rgb{(int)((c >> 16) & 0xFF), (int)((c >> 8) & 0xFF), (int)(c & 0xFF)};
+}
+
+inline int colourGap(Rgb a, Rgb b)
+{
+    return std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+}
+
+// Whether a region holds a good amount of one colour: a button's coloured
+// bar, wherever exactly it sits in the button and whatever is written on it.
+bool regionHasColour(const uint32_t* px, int x0, int y0, int w, int h, Rgb want)
+{
+    int count = 0;
+    for (int y = y0; y < y0 + h; y++)
+        for (int x = x0; x < x0 + w; x++)
+            count += colourGap(pixelAt(px, x, y), want) <= 44;
+    return count * 25 >= w * h; // at least 4% of the region
+}
+
+// Black 2 and White 2's command menu: the bars of BAG (yellow), RUN (blue)
+// and POKEMON (green) in their buttons, and the dark FIGHT plate with its
+// light outline. One bar may be lit or dimmed while it is pressed, so two of
+// three are enough when the plate is certain.
+bool isGen5Commands(const uint32_t* px)
+{
+    int bars = 0;
+    bars += regionHasColour(px, 0, 145, 79, 47, Rgb{0xFB, 0xCB, 0x28});
+    bars += regionHasColour(px, 88, 155, 80, 37, Rgb{0x20, 0xA2, 0xFB});
+    bars += regionHasColour(px, 176, 145, 80, 47, Rgb{0x71, 0xDB, 0x30});
+    if (bars < 2) return false;
+
+    int r = 0, g = 0, b = 0;
+    for (int y = 66; y < 70; y++)
+        for (int x = 126; x < 130; x++)
+        {
+            const Rgb c = pixelAt(px, x, y);
+            r += c.r; g += c.g; b += c.b;
+        }
+    const bool plateDark = r / 16 < 0x60 && g / 16 < 0x60 && b / 16 < 0x60;
+    // The plate's outline, on its top edge or within a few rows of it.
+    bool plateEdge = false;
+    for (int y = 48; y <= 56 && !plateEdge; y++)
+    {
+        const Rgb edge = pixelAt(px, 128, y);
+        plateEdge = std::min({edge.r, edge.g, edge.b}) > 0xB0;
+    }
+    return bars == 3 ? (plateDark || plateEdge) : (plateDark && plateEdge);
+}
+
+// The flat colour behind the move menu's buttons: the same between the two
+// rows of buttons, beside them and under them. False when those places differ
+// (another screen).
+bool gen5MovesBackdrop(const uint32_t* px, Rgb& backdrop)
+{
+    static const int at[7][2] = {{64, 80}, {128, 80}, {192, 80}, {0, 80}, {255, 80}, {30, 134}, {226, 134}};
+    backdrop = pixelAt(px, at[0][0], at[0][1]);
+    for (const auto& a : at)
+        if (colourGap(pixelAt(px, a[0], a[1]), backdrop) > 16) return false;
+    return true;
+}
+
+// Black 2 and White 2's move menu (and the choice of a target, which is laid
+// out the same): four buttons two by two on a flat backdrop, with the blue
+// back button under them.
+bool isGen5Moves(const uint32_t* px)
+{
+    Rgb backdrop;
+    if (!gen5MovesBackdrop(px, backdrop)) return false;
+    // The first move is always there; its inside is not the backdrop.
+    if (colourGap(pixelAt(px, 40, 74), backdrop) < 40) return false;
+    return regionHasColour(px, 176, 145, 80, 47, Rgb{0x20, 0xA2, 0xFB});
+}
+
+// Whether a region holds a button: enough of it stands out from the backdrop.
+bool regionHasButton(const uint32_t* px, const QRectF& src, Rgb backdrop)
+{
+    const int x0 = (int)src.x(), y0 = (int)src.y();
+    const int x1 = std::min(256, x0 + (int)src.width()), y1 = std::min(192, y0 + (int)src.height());
+    int marked = 0, total = 0;
+    for (int y = y0; y < y1; y += 2)
+        for (int x = x0; x < x1; x += 2)
+        {
+            total++;
+            marked += colourGap(pixelAt(px, x, y), backdrop) > 60;
+        }
+    return total > 0 && marked * 100 >= total * 12;
+}
+
+QString knownDetector(const QString& name)
+{
+    return (name == "gen5-commands" || name == "gen5-moves") ? name : QString();
+}
+
 } // namespace
 
 Overlay::Overlay()
@@ -168,32 +278,50 @@ void Overlay::loadDefaults()
         layouts.push_back(l);
     }
 
-    // Battle commands as separate buttons, stacked in the widescreen side band
-    // so the HP boxes stay visible. Regions follow Black 2's battle touchscreen.
+    // Battle menus cut into their buttons. The pieces keep the places they
+    // have on the touchscreen, so the D-pad moves the game's cursor the way it
+    // looks, and sit in the bottom corner beside the message box, clear of the
+    // HP boxes. Regions are Black 2 and White 2's: the FIGHT plate is x 82-173,
+    // rows 50-138; BAG, RUN and POKEMON are the bars under it; the moves are
+    // 127 x 44 at x 0 and 128, rows 34 and 82, with the buttons the game puts
+    // under them (back, and SHIFT or the rotation arrows in those battles),
+    // as the Pokemon Fulldex project documents them. Each is shown only while
+    // its check passes (see isGen5Commands and isGen5Moves).
     {
         Layout l;
         l.id = "battle";
         l.label = "Battle buttons";
-        l.anchor = "right";
+        l.anchor = "bottom-right";
         l.size = 0.27f;
-        l.panels.push_back(makePanel("fight", QRectF(40, 26, 176, 104)));
-        l.panels.push_back(makePanel("pokemon", QRectF(170, 146, 82, 44)));
-        l.panels.push_back(makePanel("bag", QRectF(4, 146, 82, 44)));
-        l.panels.push_back(makePanel("run", QRectF(94, 152, 68, 38)));
+        l.keep = true;
+        l.detect = "gen5-commands";
+        l.radius = 9.f;
+        l.panels.push_back(makePanel("fight", QRectF(82, 50, 92, 89)));
+        l.panels.push_back(makePanel("bag", QRectF(0, 145, 79, 47)));
+        l.panels.push_back(makePanel("run", QRectF(88, 155, 80, 37)));
+        l.panels.push_back(makePanel("pokemon", QRectF(176, 145, 80, 47)));
         layouts.push_back(l);
     }
     {
         Layout l;
         l.id = "battle_moves";
         l.label = "Move buttons";
-        l.anchor = "right";
+        l.anchor = "bottom-right";
         l.size = 0.27f;
-        l.gap = 0.008f;
-        l.panels.push_back(makePanel("move1", QRectF(2, 22, 124, 56)));
-        l.panels.push_back(makePanel("move2", QRectF(130, 22, 124, 56)));
-        l.panels.push_back(makePanel("move3", QRectF(2, 82, 124, 56)));
-        l.panels.push_back(makePanel("move4", QRectF(130, 82, 124, 56)));
-        l.panels.push_back(makePanel("cancel", QRectF(88, 150, 80, 40)));
+        l.keep = true;
+        l.detect = "gen5-moves";
+        l.radius = 9.f;
+        l.panels.push_back(makePanel("move1", QRectF(0, 34, 127, 44)));
+        l.panels.push_back(makePanel("move2", QRectF(128, 34, 127, 44)));
+        l.panels.push_back(makePanel("move3", QRectF(0, 82, 127, 44)));
+        l.panels.push_back(makePanel("move4", QRectF(128, 82, 127, 44)));
+        Panel left = makePanel("below-left", QRectF(0, 145, 86, 47));
+        Panel middle = makePanel("below-middle", QRectF(86, 145, 88, 47));
+        Panel back = makePanel("back", QRectF(174, 145, 82, 47));
+        left.optional = middle.optional = back.optional = true;
+        l.panels.push_back(left);
+        l.panels.push_back(middle);
+        l.panels.push_back(back);
         layouts.push_back(l);
     }
 
@@ -238,12 +366,15 @@ void Overlay::writeLayoutFile(const QString& path, const std::vector<Layout>& li
         o["size"] = tidy(l.size);
         o["gap"] = tidy(l.gap);
         o["radius"] = tidy(l.radius);
+        o["arrange"] = l.keep ? "keep" : "column";
+        if (!l.detect.isEmpty()) o["detect"] = l.detect;
         QJsonArray panels;
         for (const Panel& p : l.panels)
         {
             QJsonObject po;
             po["name"] = p.name;
             po["src"] = QJsonArray{p.src.x(), p.src.y(), p.src.width(), p.src.height()};
+            if (p.optional) po["optional"] = true;
             panels.append(po);
         }
         o["panels"] = panels;
@@ -254,9 +385,11 @@ void Overlay::writeLayoutFile(const QString& path, const std::vector<Layout>& li
     root["note"] = "Reference copy of the built-in touch screen styles; rewritten on every start. "
                    "To change one, copy its entry into overlay_layouts.json (all games) or "
                    "layouts/<GAMECODE>.json (one game). Each panel's src is a region of the 256x192 "
-                   "touchscreen in DS pixels. The panels are drawn as one column at 'anchor'; size is "
-                   "the touchscreen's height as a fraction of the window height; dx, dy and gap are "
-                   "fractions of the window height.";
+                   "touchscreen in DS pixels. The panels are drawn at 'anchor', stacked as a column or, "
+                   "with arrange 'keep', in the places they have on the touchscreen; size is the "
+                   "touchscreen's height as a fraction of the window height; dx, dy and gap are "
+                   "fractions of the window height. A style with 'detect' is shown by itself, and only "
+                   "while the touchscreen is checked to be showing that screen.";
     root["layouts"] = arr;
 
     QSaveFile f(path);
@@ -305,6 +438,7 @@ void Overlay::loadLayoutFile(const QString& path)
             Panel p;
             p.name = po["name"].toString().left(32);
             p.src = srcFromJson(po["src"]);
+            p.optional = po["optional"].toBool(false);
             l.panels.push_back(p);
         }
         if (l.panels.empty() && !l.hidden) continue;
@@ -323,6 +457,13 @@ void Overlay::loadLayoutFile(const QString& path)
         l.radius = std::clamp((float)o["radius"].toDouble(10.0), 0.f, 64.f);
 
         const int existing = findLayout(l.id);
+        // An entry that changes a built-in style keeps that style's
+        // arrangement and screen check unless it says otherwise.
+        if (o.contains("arrange")) l.keep = o["arrange"].toString() == "keep";
+        else if (existing >= 0) l.keep = layouts[existing].keep;
+        if (o.contains("detect")) l.detect = knownDetector(o["detect"].toString());
+        else if (existing >= 0) l.detect = layouts[existing].detect;
+
         if (existing >= 0) layouts[existing] = l;
         else if ((int)layouts.size() < kMaxLayouts) layouts.push_back(l);
     }
@@ -341,6 +482,9 @@ void Overlay::setDirectory(const QString& dir)
 
 void Overlay::loadFiles()
 {
+    // Style indices change with the list.
+    autoLayout = autoCandidate = presentLayout = -1;
+    autoCandidateRuns = 0;
     loadDefaults();
     if (directory.isEmpty()) return;
 
@@ -377,8 +521,14 @@ void Overlay::loadSignatures()
         if (bytes.size() != kThumbSize) continue;
         Signature s;
         s.layout = currentStyleName(sanitizeKey(o["layout"].toString()));
-        if (findLayout(s.layout) < 0) continue; // style no longer exists
+        const int known = findLayout(s.layout);
+        if (known < 0) continue;                      // style no longer exists
+        if (!layouts[known].detect.isEmpty()) continue; // automatic styles are never remembered
         s.automatic = o["auto"].toBool(false);
+        // Files from before the flag existed: a screen hidden by walking is
+        // the exploration screen.
+        s.explore = o.contains("explore") ? o["explore"].toBool(false)
+                                          : (s.automatic && layouts[known].hidden);
         std::copy(bytes.begin(), bytes.end(), s.thumb.begin());
         s.norm = normalize(s.thumb);
         signatures.push_back(s);
@@ -396,6 +546,7 @@ void Overlay::saveSignatures()
         QJsonObject o;
         o["layout"] = s.layout;
         if (s.automatic) o["auto"] = true;
+        o["explore"] = s.explore;
         o["thumb"] = QString::fromLatin1(
             QByteArray(reinterpret_cast<const char*>(s.thumb.data()), (int)s.thumb.size()).toBase64());
         arr.append(o);
@@ -417,6 +568,7 @@ void Overlay::setOptions(const Options& o)
     QMutexLocker locker(&lock);
     options.scale = std::clamp(o.scale, 0.5f, 2.f);
     options.mirror = o.mirror;
+    options.battleButtons = o.battleButtons;
 }
 
 void Overlay::setGame(const QString& key, const QString& code)
@@ -435,6 +587,10 @@ void Overlay::setGame(const QString& key, const QString& code)
     matchedHidden = false;
     lastExploring = true;
     force = Force::None;
+    autoLayout = autoCandidate = presentLayout = -1;
+    autoCandidateRuns = 0;
+    autoHoldUntilMs = 0;
+    battleUntilMs = 0;
     shownLayout = -1;
     alpha = 0.f;
     touchEpoch++;
@@ -527,7 +683,62 @@ void Overlay::rematch()
         matchedLayout = -1;
         matchedHidden = false;
     }
-    lastExploring = matchedHidden;
+    lastExploring = matchedHidden && sig >= 0 && signatures[sig].explore;
+}
+
+void Overlay::submitScreen(const uint32_t* bgra, qint64 nowMs)
+{
+    QMutexLocker locker(&lock);
+
+    int found = -1;
+    if (options.battleButtons)
+    {
+        for (size_t i = 0; i < layouts.size() && found < 0; i++)
+        {
+            const Layout& l = layouts[i];
+            if (l.detect.isEmpty() || l.panels.empty()) continue;
+            if ((l.detect == "gen5-commands" && isGen5Commands(bgra)) ||
+                (l.detect == "gen5-moves" && isGen5Moves(bgra)))
+                found = (int)i;
+        }
+    }
+
+    // A style comes up after two readbacks in a row agree, so one odd frame
+    // in the middle of an animation never flashes buttons on screen.
+    if (found != autoCandidate)
+    {
+        autoCandidate = found;
+        autoCandidateRuns = 0;
+    }
+    if (autoCandidateRuns < kAutoConfirm) autoCandidateRuns++;
+
+    if (found >= 0)
+    {
+        autoSeenMs = nowMs;
+        battleUntilMs = nowMs + kBattleMs;
+        if (autoCandidateRuns >= kAutoConfirm || found == autoLayout)
+        {
+            if (autoLayout != found) force = Force::None;
+            autoLayout = found;
+        }
+
+        const Layout& l = layouts[found];
+        Rgb backdrop{0, 0, 0};
+        const bool flat = gen5MovesBackdrop(bgra, backdrop);
+        presentLayout = found;
+        panelPresent.assign(l.panels.size(), true);
+        for (size_t i = 0; i < l.panels.size(); i++)
+            if (l.panels[i].optional)
+                panelPresent[i] = flat && regionHasButton(bgra, l.panels[i].src, backdrop);
+    }
+    else if (autoLayout >= 0)
+    {
+        // The menu went away. Between two battle menus nothing is drawn for a
+        // moment, rather than the whole touchscreen flashing up.
+        autoLayout = -1;
+        autoHoldUntilMs = nowMs + kAutoHoldMs;
+        force = Force::None;
+    }
 }
 
 void Overlay::submitThumbnail(const uint32_t* bgra, qint64 nowMs)
@@ -572,11 +783,33 @@ void Overlay::submitThumbnail(const uint32_t* bgra, qint64 nowMs)
 void Overlay::noteMovement(bool horizontal, bool vertical, float dt)
 {
     QMutexLocker locker(&lock);
-    if (!haveCurrent || currentBlank || lastMatchedSig >= 0 || dt <= 0.f)
+    const bool battleMenu = options.battleButtons && autoLayout >= 0;
+    const bool known = lastMatchedSig >= 0 && lastMatchedSig < (int)signatures.size();
+    // A screen hidden by hand may still be the one the player walks around
+    // on; walking on it settles that, so zoom knows where it applies.
+    const bool confirm = known && !battleMenu && matchedHidden && !signatures[lastMatchedSig].explore && dt > 0.f;
+    if (confirm)
     {
-        // Known screens need no learning; blank screens teach nothing.
+        dt = std::min(dt, 0.1f);
+        holdH = horizontal ? holdH + dt : 0.f;
+        holdV = vertical ? holdV + dt : 0.f;
+        if (holdH > kHoldStart) walkedH += dt;
+        if (holdV > kHoldStart) walkedV += dt;
+        if (walkedH >= kWalkNeeded && walkedV >= kWalkNeeded)
+        {
+            signatures[lastMatchedSig].explore = true;
+            lastExploring = true;
+            walkedH = walkedV = 0.f;
+            saveSignatures();
+        }
+        return;
+    }
+    if (!haveCurrent || currentBlank || known || battleMenu || dt <= 0.f)
+    {
+        // Known screens need no learning; blank screens teach nothing; and
+        // the D-pad on a battle menu moves its cursor, not the player.
         holdH = holdV = 0.f;
-        if (lastMatchedSig >= 0) { walkedH = walkedV = 0.f; haveCandidate = false; }
+        if (known || battleMenu) { walkedH = walkedV = 0.f; haveCandidate = false; }
         return;
     }
 
@@ -609,12 +842,22 @@ void Overlay::noteMovement(bool horizontal, bool vertical, float dt)
     message = "Touch screen hidden while you explore (right-click the game to change)";
 }
 
-bool Overlay::wantVisible() const
+Overlay::Target Overlay::resolve(qint64 nowMs) const
 {
-    if (force == Force::Show) return true;
-    if (force == Force::Hide) return false;
-    if (!haveCurrent || currentBlank) return false;
-    return !matchedHidden;
+    const int remembered = matchedLayout >= 0 && !matchedHidden ? matchedLayout : -1;
+    if (force == Force::Hide) return Target{false, remembered};
+    if (options.battleButtons && autoLayout >= 0) return Target{true, autoLayout};
+    if (force == Force::Show) return Target{true, remembered};
+    if (options.battleButtons && nowMs < autoHoldUntilMs) return Target{false, remembered};
+    if (!haveCurrent || currentBlank) return Target{false, remembered};
+    return Target{!matchedHidden, remembered};
+}
+
+bool Overlay::panelShown(const Layout& layout, size_t index) const
+{
+    if (!layout.panels[index].optional) return true;
+    return presentLayout >= 0 && presentLayout < (int)layouts.size() && &layout == &layouts[presentLayout] &&
+           index < panelPresent.size() && panelPresent[index];
 }
 
 Overlay::Placement Overlay::place(const Layout& layout, float winW, float winH) const
@@ -628,13 +871,26 @@ Overlay::Placement Overlay::place(const Layout& layout, float winW, float winH) 
     const float gap = std::round(layout.gap * winH);
     const float maxW = std::max(1.f, winW - 2 * m), maxH = std::max(1.f, winH - 2 * m);
 
-    // One pixel scale for the whole column, snapped to half steps so the
+    // One pixel scale for the whole style, snapped to half steps so the
     // touchscreen's pixels stay even.
     float scale = layout.size * options.scale * winH / 192.f;
     scale = std::max(1.f, std::round(scale * 2.f) / 2.f);
 
+    // With "keep", the pieces stay where they are relative to each other, so
+    // the room they need is the box around all of them (optional ones too:
+    // the others must not move when one comes or goes).
+    QRectF box;
+    if (layout.keep)
+        for (const Panel& p : layout.panels) box = box.isNull() ? p.src : box.united(p.src);
+
     float colW = 0.f, total = 0.f;
     auto measure = [&](float s) {
+        if (layout.keep)
+        {
+            colW = (float)box.width() * s;
+            total = (float)box.height() * s;
+            return;
+        }
         colW = 0.f;
         total = gap * (float)(layout.panels.size() - 1);
         for (const Panel& p : layout.panels)
@@ -671,14 +927,27 @@ Overlay::Placement Overlay::place(const Layout& layout, float winW, float winH) 
     x0 = std::round(std::clamp(x0, 0.f, std::max(0.f, winW - colW)));
     y0 = std::round(std::clamp(y0, 0.f, std::max(0.f, winH - total)));
 
+    // A panel that is not shown keeps its slot as an empty rectangle, so the
+    // indices still line up with the style's panels.
     float y = y0;
-    for (const Panel& p : layout.panels)
+    for (size_t i = 0; i < layout.panels.size(); i++)
     {
+        const Panel& p = layout.panels[i];
         const float w = (float)p.src.width() * scale, h = (float)p.src.height() * scale;
-        out.rects.emplace_back(std::round(x0 + (colW - w) * 0.5f), std::round(y), w, h);
-        y += h + gap;
+        QRectF r;
+        if (layout.keep)
+            r = QRectF(std::round(x0 + (float)(p.src.x() - box.x()) * scale),
+                       std::round(y0 + (float)(p.src.y() - box.y()) * scale), w, h);
+        else
+        {
+            r = QRectF(std::round(x0 + (colW - w) * 0.5f), std::round(y), w, h);
+            y += h + gap;
+        }
+        if (!panelShown(layout, i)) r = QRectF();
+        else out.bounds = out.bounds.isNull() ? r : out.bounds.united(r);
+        out.rects.push_back(r);
     }
-    out.bounds = QRectF(x0, y0, colW, total);
+    if (!layout.keep) out.bounds = QRectF(x0, y0, colW, total);
     return out;
 }
 
@@ -691,8 +960,9 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
     const float dt = lastFrameMs ? std::clamp((nowMs - lastFrameMs) / 1000.f, 0.f, 0.1f) : 0.f;
     lastFrameMs = nowMs;
 
-    const bool want = wantVisible();
-    const int target = matchedLayout >= 0 && !matchedHidden ? matchedLayout : -1;
+    const Target goalTarget = resolve(nowMs);
+    const bool want = goalTarget.want;
+    const int target = goalTarget.layout;
 
     // Switching styles fades the old panels out before the new ones come in.
     float goal = want ? 1.f : 0.f;
@@ -733,12 +1003,12 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
     const Layout& layout = activeLayout(shownLayout);
     const Placement placement = place(layout, winW, winH);
     const float e = easeOutCubic(alpha);
-    f.visible = !placement.rects.empty();
+    f.visible = !placement.bounds.isEmpty();
     f.dim = layout.dim ? e : 0.f;
 
     const float unit = winH / 1080.f;
     const QPointF slide = entranceDirection(placement.anchor) * ((1.f - e) * winH * 0.03f);
-    if (!layout.dim)
+    if (!layout.dim && f.visible)
     {
         const float grow = 16.f * unit;
         f.backdrop = placement.bounds.adjusted(-grow, -grow, grow, grow).translated(slide);
@@ -750,6 +1020,7 @@ Frame Overlay::frame(float winW, float winH, qint64 nowMs)
     for (size_t i = 0; i < placement.rects.size(); i++)
     {
         QRectF r = placement.rects[i];
+        if (r.isEmpty()) continue;
         const bool hovered = pointerInside && r.contains(pointer);
         // A held button sinks slightly; nothing else changes size, so the
         // pixels stay on their grid.
@@ -790,15 +1061,15 @@ int Overlay::epoch()
     return touchEpoch;
 }
 
-bool Overlay::exploring()
+bool Overlay::exploring(qint64 nowMs)
 {
     QMutexLocker locker(&lock);
-    const bool knowsHidden = std::any_of(signatures.begin(), signatures.end(),
-        [this](const Signature& s) {
-            const int l = findLayout(s.layout);
-            return l >= 0 && layouts[l].hidden;
-        });
-    if (!knowsHidden) return true;
+    // A battle is never exploring: not on its menus, and not between them,
+    // whatever those screens resemble or were set to.
+    if (options.battleButtons && (autoLayout >= 0 || nowMs < battleUntilMs)) return false;
+    const bool knowsExplore = std::any_of(signatures.begin(), signatures.end(),
+        [](const Signature& s) { return s.explore; });
+    if (!knowsExplore) return true;
     // Blank screens leave lastExploring alone, so a fade or flash keeps
     // whatever was true before it.
     return lastExploring;
@@ -819,7 +1090,7 @@ bool Overlay::hitTestLocked(QPointF pt, float winW, float winH, int& dsX, int& d
     for (int i = (int)placement.rects.size() - 1; i >= 0; i--)
     {
         const QRectF& r = placement.rects[i];
-        if (!r.contains(pt)) continue;
+        if (r.isEmpty() || !r.contains(pt)) continue;
         const QRectF& s = layout.panels[i].src;
         const double u = std::clamp((pt.x() - r.x()) / std::max(1.0, r.width()), 0.0, 0.999);
         const double v = std::clamp((pt.y() - r.y()) / std::max(1.0, r.height()), 0.0, 0.999);
@@ -861,8 +1132,9 @@ void Overlay::stickInput(float ax, float ay, float dt, float winW, float winH, q
     {
         // Start on the first panel so the cursor appears where it is useful.
         const Placement placement = place(activeLayout(shownLayout), winW, winH);
-        cursorPos = placement.rects.empty() ? QPointF(winW * 0.5, winH * 0.5)
-                                            : placement.rects.front().center();
+        cursorPos = QPointF(winW * 0.5, winH * 0.5);
+        for (const QRectF& r : placement.rects)
+            if (!r.isEmpty()) { cursorPos = r.center(); break; }
     }
     cursorActive = true;
     cursorLastMs = nowMs;
@@ -897,9 +1169,8 @@ void Overlay::setCursorPressed(bool p, qint64 nowMs)
 
 void Overlay::toggleVisibility(qint64 nowMs)
 {
-    Q_UNUSED(nowMs);
     QMutexLocker locker(&lock);
-    const bool visibleNow = force == Force::Show || (force == Force::None && wantVisible());
+    const bool visibleNow = resolve(nowMs).want;
     force = visibleNow ? Force::Hide : Force::Show;
 }
 
@@ -910,13 +1181,16 @@ void Overlay::remember(const QString& layoutId, const Thumb& thumb, const Normal
     {
         if (distance(s.norm, norm) <= kDuplicateThreshold)
         {
+            const int l = findLayout(layoutId);
             s.layout = layoutId;
             s.automatic = automatic;
+            // Still the exploration screen only while it stays hidden.
+            s.explore = (s.explore || automatic) && l >= 0 && layouts[l].hidden;
             return;
         }
     }
     if ((int)signatures.size() >= kMaxSignatures) signatures.erase(signatures.begin());
-    signatures.push_back(Signature{layoutId, thumb, norm, automatic});
+    signatures.push_back(Signature{layoutId, thumb, norm, automatic, automatic});
 }
 
 void Overlay::setStyle(const QString& layoutId)
@@ -926,6 +1200,16 @@ void Overlay::setStyle(const QString& layoutId)
     if (layout < 0)
     {
         message = "Touch screen: unknown style";
+        return;
+    }
+    if (!layouts[layout].detect.isEmpty())
+    {
+        message = QString("%1 come up by themselves in battle").arg(layouts[layout].label);
+        return;
+    }
+    if (options.battleButtons && autoLayout >= 0)
+    {
+        message = "Battle buttons are automatic on this screen";
         return;
     }
     if (!haveCurrent || currentBlank)
@@ -953,7 +1237,14 @@ void Overlay::cycleStyle()
         if (layouts.empty()) return;
         int cur = matchedHidden ? findLayout("hide") : matchedLayout;
         if (cur < 0) cur = defaultLayout();
-        next = layouts[(cur + 1) % (int)layouts.size()].id;
+        // Automatic styles are not a choice; step over them.
+        int n = cur;
+        for (size_t tries = 0; tries < layouts.size(); tries++)
+        {
+            n = (n + 1) % (int)layouts.size();
+            if (layouts[n].detect.isEmpty()) break;
+        }
+        next = layouts[n].id;
     }
     setStyle(next);
 }
@@ -1018,13 +1309,21 @@ std::vector<std::pair<QString, QString>> Overlay::styles()
 {
     QMutexLocker locker(&lock);
     std::vector<std::pair<QString, QString>> out;
-    for (const Layout& l : layouts) out.emplace_back(l.id, l.label);
+    for (const Layout& l : layouts)
+        if (l.detect.isEmpty()) out.emplace_back(l.id, l.label);
     return out;
+}
+
+bool Overlay::automaticNow()
+{
+    QMutexLocker locker(&lock);
+    return options.battleButtons && autoLayout >= 0;
 }
 
 QString Overlay::currentStyleId()
 {
     QMutexLocker locker(&lock);
+    if (options.battleButtons && autoLayout >= 0) return layouts[autoLayout].id;
     if (matchedHidden && !currentBlank) return "hide";
     return activeLayout(matchedLayout).id;
 }
@@ -1032,6 +1331,7 @@ QString Overlay::currentStyleId()
 QString Overlay::currentStyleLabel()
 {
     QMutexLocker locker(&lock);
+    if (options.battleButtons && autoLayout >= 0) return layouts[autoLayout].label;
     if (matchedHidden && !currentBlank)
     {
         const int l = findLayout("hide");

@@ -109,6 +109,7 @@ DefaultList<bool> DefaultBools =
     {"Instance*.Window*.ShowOSD", true},
     {"Instance*.Window*.TouchOverlay", true},
     {"Instance*.Window*.TouchOverlayStick", true},
+    {"Instance*.Window*.TouchOverlayBattle", true},
     {"Instance*.Window*.ZoomExploreOnly", true},
     {"Emu.DirectBoot", true},
     {"Instance*.DS.Battery.LevelOkay", true},

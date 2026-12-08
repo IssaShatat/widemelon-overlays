@@ -23,17 +23,20 @@
 //
 // The model is deliberately small:
 //  - The touchscreen shows as a panel unless the current screen is "Hidden".
-//  - Each screen can have a style (side panel, small corner, battle buttons,
-//    move buttons, large centre, hidden). The style is remembered per screen
-//    and per game.
+//  - Each screen can have a style (side panel, small corner, large centre,
+//    hidden). The style is remembered per screen and per game.
 //  - The screen shown while walking around is learned as Hidden automatically.
+//  - Battle menus are cut into their separate buttons. That happens only while
+//    the touchscreen is checked, pixel by pixel, to be showing that menu, so
+//    the pieces can never be cut from a different screen.
 //
-// Screens are recognised from a small thumbnail of the touchscreen image,
-// never from game memory, so ROM hacks that move memory around still work.
+// Screens are recognised from the touchscreen image, never from game memory,
+// so ROM hacks that move memory around still work.
 //
-// Threading: the render thread calls submitThumbnail(), frame(), the cursor
-// functions and noteMovement(); the GUI thread calls the input, style and
-// settings functions. Every public function takes the internal lock.
+// Threading: the render thread calls submitScreen(), submitThumbnail(),
+// frame(), the cursor functions and noteMovement(); the GUI thread calls the
+// input, style and settings functions. Every public function takes the
+// internal lock.
 
 #include <array>
 #include <cstdint>
@@ -59,11 +62,13 @@ struct Panel
 {
     QString name;
     QRectF src; // region of the 256x192 touchscreen, in DS pixels
+    bool optional = false; // drawn only while the region holds a button
 };
 
-// A style: one or more regions of the touchscreen, drawn as a column at one
-// place on the window. Every region uses the same pixel scale, so the pieces
-// look like parts of one interface.
+// A style: one or more regions of the touchscreen, drawn at one place on the
+// window, either stacked as a column or keeping the places they have on the
+// touchscreen. Every region uses the same pixel scale, so the pieces look like
+// parts of one interface.
 struct Layout
 {
     QString id;
@@ -76,6 +81,8 @@ struct Layout
     float size = 0.36f;   // touchscreen height as a fraction of window height, before snapping
     float gap = 0.012f;   // space between panels, fraction of window height
     float radius = 10.f;  // corner radius in logical pixels at 1080p
+    bool keep = false;    // panels keep their places relative to each other
+    QString detect;       // built-in screen check; such a style is automatic
     std::vector<Panel> panels;
 };
 
@@ -85,6 +92,7 @@ struct Signature
     Thumb thumb;
     Normalized norm;
     bool automatic = false; // learned while walking around, not chosen by hand
+    bool explore = false;   // the player walks around on this screen
 };
 
 // One panel ready to draw, in logical window pixels.
@@ -123,6 +131,7 @@ struct Options
 {
     float scale = 1.f;   // panel size multiplier
     bool mirror = false; // swap left and right
+    bool battleButtons = true; // cut battle menus into their buttons
 };
 
 class Overlay
@@ -139,6 +148,9 @@ public:
     void setGame(const QString& gameKey, const QString& gameCode);
     QString game();
 
+    // Render thread: the whole 256x192 BGRA touchscreen, top row first. Checks
+    // it for the screens that have an automatic style.
+    void submitScreen(const uint32_t* bgra, qint64 nowMs);
     // Render thread: 32x24 BGRA thumbnail of the touchscreen.
     void submitThumbnail(const uint32_t* bgra, qint64 nowMs);
     // Render thread: full 256x192 BGRA touchscreen, when a snapshot was requested.
@@ -155,10 +167,10 @@ public:
     // or hide). A touch started under an older epoch must be released.
     int epoch();
 
-    // True while the game shows a screen learned as Hidden (the player is
-    // exploring), or while no such screen is known yet. Used to limit the 3D
-    // zoom to exploration.
-    bool exploring();
+    // True while the game shows the screen the player walks around on, or
+    // while no such screen is known yet; never during a battle. Used to limit
+    // the 3D zoom to exploration.
+    bool exploring(qint64 nowMs);
 
     // Input, in logical window pixels. Returns true and DS coords if the point is on a panel.
     bool hitTest(QPointF pt, float winW, float winH, int& dsX, int& dsY);
@@ -179,9 +191,11 @@ public:
     void requestSnapshot();
     QString lastMessage();
 
-    std::vector<std::pair<QString, QString>> styles(); // id, label
+    std::vector<std::pair<QString, QString>> styles(); // id, label; the ones a screen can be given
     QString currentStyleId();
     QString currentStyleLabel();
+    // True while an automatic style (battle buttons) is in charge of the screen.
+    bool automaticNow();
 
 private:
     QMutex lock;
@@ -211,6 +225,17 @@ private:
 
     enum class Force { None, Show, Hide };
     Force force = Force::None;
+
+    // Automatic styles: the one whose check passes now, and which of its
+    // optional panels hold something.
+    int autoLayout = -1;
+    int autoCandidate = -1;
+    int autoCandidateRuns = 0;
+    qint64 autoSeenMs = 0;
+    qint64 autoHoldUntilMs = 0;
+    qint64 battleUntilMs = 0;    // a battle menu was up a moment ago
+    int presentLayout = -1;
+    std::vector<bool> panelPresent;
 
     float alpha = 0.f;
     qint64 lastFrameMs = 0;
@@ -255,7 +280,9 @@ private:
     int defaultLayout() const;
     const Layout& activeLayout(int index) const;
     Placement place(const Layout& layout, float winW, float winH) const;
-    bool wantVisible() const;
+    struct Target { bool want; int layout; };
+    Target resolve(qint64 nowMs) const;
+    bool panelShown(const Layout& layout, size_t index) const;
     void rematch();
     void remember(const QString& layoutId, const Thumb& thumb, const Normalized& norm, bool automatic);
     bool hitTestLocked(QPointF pt, float winW, float winH, int& dsX, int& dsY);

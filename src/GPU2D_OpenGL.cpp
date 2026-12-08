@@ -1171,6 +1171,10 @@ void GLRenderer2D::UpdateLayerConfig()
                 if (bgcnt & (1<<2))
                 {
                     mapsz <<= 1;
+                    // WideMelon: a direct colour bitmap takes two bytes a pixel, so
+                    // the range watched for changes is twice as long. Without this,
+                    // drawing on the lower half of such a screen is never shown.
+                    BGVRAMRange[layer][3] = mapsz;
 
                     int capblock = -1;
                     if ((cfg.Size[0] == 128) || (cfg.Size[0] == 256))

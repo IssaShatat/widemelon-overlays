@@ -2370,6 +2370,16 @@ void MainWindow::populateTouchOverlayMenu(QMenu* menu)
     menu->addSection("On this screen, show it as");
     if (overlay)
     {
+        // Battle menus are cut into their buttons by themselves; there is
+        // nothing to pick while one is up.
+        const bool automatic = playing && overlay->automaticNow();
+        if (automatic)
+        {
+            QAction* info = menu->addAction(overlay->currentStyleLabel() + " (automatic in battle)");
+            info->setCheckable(true);
+            info->setChecked(true);
+            info->setEnabled(false);
+        }
         const QString current = overlay->currentStyleId();
         auto* group = new QActionGroup(menu);
         for (const auto& [id, label] : overlay->styles())
@@ -2377,7 +2387,7 @@ void MainWindow::populateTouchOverlayMenu(QMenu* menu)
             QAction* act = menu->addAction(label);
             act->setCheckable(true);
             act->setChecked(playing && id == current);
-            act->setEnabled(playing);
+            act->setEnabled(playing && !automatic);
             group->addAction(act);
             const QString styleId = id;
             connect(act, &QAction::triggered, this, [this, styleId] {
@@ -2425,6 +2435,15 @@ void MainWindow::populateTouchOverlayMenu(QMenu* menu)
             });
         }
     }
+
+    QAction* actBattle = menu->addAction("Separate buttons in battle");
+    actBattle->setCheckable(true);
+    actBattle->setChecked(windowCfg.GetBool("TouchOverlayBattle"));
+    connect(actBattle, &QAction::triggered, this, [this](bool checked) {
+        windowCfg.SetBool("TouchOverlayBattle", checked);
+        Config::Save();
+        emit screenLayoutChange();
+    });
 
     QAction* actStick = menu->addAction("Right stick moves a pointer");
     actStick->setCheckable(true);
