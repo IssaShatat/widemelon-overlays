@@ -1350,6 +1350,11 @@ void GPU3D::SubmitVertex() noexcept
     vertextrans->Position[3] = (vertex[0]*ClipMatrix[3] + vertex[1]*ClipMatrix[7] + vertex[2]*ClipMatrix[11] + vertex[3]*ClipMatrix[15]) >> 12;
 
     vertextrans->Position[0] = WideMelon::ProjectX(vertextrans->Position[0]);
+    if (WideZoom != WideMelon::kZoomOne)
+    {
+        vertextrans->Position[0] = WideMelon::ZoomCoord(vertextrans->Position[0], WideZoom);
+        vertextrans->Position[1] = WideMelon::ZoomCoord(vertextrans->Position[1], WideZoom);
+    }
 
     // this probably shouldn't be.
     // the way color is handled during clipping needs investigation. TODO
@@ -1574,7 +1579,17 @@ void GPU3D::BoxTest(const u32* params) noexcept
         cube[i].Position[3] = ((s64)x*ClipMatrix[3] + (s64)y*ClipMatrix[7] + (s64)z*ClipMatrix[11] + (s64)0x1000*ClipMatrix[15]) >> 12;
     }
 
-    for (auto& v : cube) v.Position[0] = WideMelon::ProjectX(v.Position[0]);
+    for (auto& v : cube)
+    {
+        v.Position[0] = WideMelon::ProjectX(v.Position[0]);
+        if (WideZoom != WideMelon::kZoomOne)
+        {
+            // Box tests follow the zoom, so games that cull with them keep
+            // drawing what a zoomed-out view can see.
+            v.Position[0] = WideMelon::ZoomCoord(v.Position[0], WideZoom);
+            v.Position[1] = WideMelon::ZoomCoord(v.Position[1], WideZoom);
+        }
+    }
 
     // front face (-Z)
     face[0] = cube[0]; face[1] = cube[1]; face[2] = cube[2]; face[3] = cube[3];
@@ -2429,6 +2444,11 @@ bool YSort(Polygon* a, Polygon* b)
 
 void GPU3D::VBlank() noexcept
 {
+    // Latch the zoom for the next frame's geometry. It only applies while the
+    // 3D scene is on the top screen; 3D on the touchscreen keeps its own view.
+    WideZoom = GPU.ScreenSwap ? WideMelon::ClampZoom(WideMelon::ZoomRequest().load(std::memory_order_relaxed))
+                              : WideMelon::kZoomOne;
+
     if (GeometryEnabled)
     {
         if (RenderingEnabled)

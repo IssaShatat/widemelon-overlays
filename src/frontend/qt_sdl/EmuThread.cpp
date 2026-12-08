@@ -16,6 +16,8 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
+#include <cmath>
+#include <algorithm>
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
@@ -81,6 +83,8 @@ void EmuThread::attachWindow(MainWindow* window)
     connect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     connect(this, SIGNAL(touchOverlayToggle()), window, SLOT(onTouchOverlayToggled()));
     connect(this, SIGNAL(touchOverlayTeachHide()), window, SLOT(onTouchOverlayTeachHide()));
+    connect(this, SIGNAL(touchOverlayCycleStyle()), window, SLOT(onTouchOverlayCycleStyle()));
+    connect(this, SIGNAL(zoomChanged(int)), window, SLOT(onZoomChanged(int)));
 
     if (window->winHasMenu())
     {
@@ -101,12 +105,70 @@ void EmuThread::detachWindow(MainWindow* window)
     disconnect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     disconnect(this, SIGNAL(touchOverlayToggle()), window, SLOT(onTouchOverlayToggled()));
     disconnect(this, SIGNAL(touchOverlayTeachHide()), window, SLOT(onTouchOverlayTeachHide()));
+    disconnect(this, SIGNAL(touchOverlayCycleStyle()), window, SLOT(onTouchOverlayCycleStyle()));
+    disconnect(this, SIGNAL(zoomChanged(int)), window, SLOT(onZoomChanged(int)));
 
     if (window->winHasMenu())
     {
         disconnect(this, SIGNAL(windowLimitFPSChange()), window->actLimitFramerate, SLOT(trigger()));
         disconnect(this, SIGNAL(swapScreensToggle()), window->actScreenSwap, SLOT(trigger()));
     }
+}
+
+void EmuThread::updateZoom()
+{
+    // Holding a zoom key moves the view smoothly; both together (or the reset
+    // key) return to the game's own view. The value handed to the geometry
+    // engine eases towards the goal so changes never snap.
+    const double now = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+    const float dt = zoomLastTime > 0.0 ? (float)std::clamp(now - zoomLastTime, 0.0, 0.1) : 0.f;
+    zoomLastTime = now;
+
+    if (emuInstance->getInstanceID() != 0) return;
+
+    const bool in = emuInstance->hotkeyDown(HK_ZoomIn);
+    const bool out = emuInstance->hotkeyDown(HK_ZoomOut);
+    float& user = emuInstance->zoomUser;
+    bool changed = false;
+
+    if (emuInstance->hotkeyPressed(HK_ZoomReset) || (in && out && !zoomResetHeld))
+    {
+        user = 1.f;
+        zoomResetHeld = in && out;
+        zoomAdjusting = false;
+        changed = true;
+    }
+    else if (zoomResetHeld)
+    {
+        // After a two-key reset, wait for both keys to come up.
+        if (!in && !out) zoomResetHeld = false;
+    }
+    else if (in != out)
+    {
+        const float rate = std::pow(2.f, dt / 0.9f); // doubles in 0.9 s
+        user = std::clamp(in ? user * rate : user / rate,
+                          WideMelon::kZoomMin / 4096.f, WideMelon::kZoomMax / 4096.f);
+        zoomAdjusting = true;
+    }
+    else if (zoomAdjusting)
+    {
+        zoomAdjusting = false;
+        if (std::fabs(user - 1.f) < 0.04f) user = 1.f; // settle on the game's own view
+        changed = true;
+    }
+
+    if (changed)
+    {
+        emuInstance->osdAddMessage(0, "Zoom %d%%", (int)std::lround(user * 100.f));
+        emit zoomChanged((int)std::lround(user * 4096.f));
+    }
+
+    const float goal = emuInstance->zoomAllowed.load(std::memory_order_relaxed) ? user : 1.f;
+    float& shown = emuInstance->zoomShown;
+    shown += (goal - shown) * std::min(1.f, dt * 12.f);
+    if (std::fabs(goal - shown) < 0.002f) shown = goal;
+    WideMelon::ZoomRequest().store(WideMelon::ClampZoom((int)std::lround(shown * 4096.f)),
+                                   std::memory_order_relaxed);
 }
 
 void EmuThread::run()
@@ -175,6 +237,9 @@ void EmuThread::run()
         if (emuInstance->hotkeyPressed(HK_SwapScreenEmphasis)) emit screenEmphasisToggle();
         if (emuInstance->hotkeyPressed(HK_TouchOverlayToggle)) emit touchOverlayToggle();
         if (emuInstance->hotkeyPressed(HK_TouchOverlayTeachHide)) emit touchOverlayTeachHide();
+        if (emuInstance->hotkeyPressed(HK_TouchOverlayStyle)) emit touchOverlayCycleStyle();
+
+        updateZoom();
 
         if (emuStatus == emuStatus_Running || emuStatus == emuStatus_FrameStep)
         {

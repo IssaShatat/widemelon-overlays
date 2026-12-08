@@ -21,6 +21,7 @@
 
 #include <optional>
 #include <cmath>
+#include <algorithm>
 #include <chrono>
 
 #include <QPaintEvent>
@@ -140,6 +141,7 @@ void ScreenPanel::loadConfig()
     screenAspectBot = cfg.GetInt("ScreenAspectBot");
     overlayEnabled = cfg.GetBool("TouchOverlay");
     overlayStickEnabled = cfg.GetBool("TouchOverlayStick");
+    zoomExploreOnly = cfg.GetBool("ZoomExploreOnly");
     if (overlay)
     {
         static const float sizes[] = {0.8f, 1.f, 1.2f, 1.4f};
@@ -1145,7 +1147,6 @@ void ScreenPanelGL::initOpenGL()
     overlayAlphaULoc = glGetUniformLocation(overlayShader, "uAlpha");
     overlayHoverULoc = glGetUniformLocation(overlayShader, "uHover");
     overlayPressULoc = glGetUniformLocation(overlayShader, "uPress");
-    overlayAccentULoc = glGetUniformLocation(overlayShader, "uAccent");
     overlayModeULoc = glGetUniformLocation(overlayShader, "uMode");
     overlayScaleULoc = glGetUniformLocation(overlayShader, "uScale");
     overlayRippleULoc = glGetUniformLocation(overlayShader, "uRipple");
@@ -1365,6 +1366,8 @@ void ScreenPanelGL::drawScreen()
         if (touchOverlayActive() && phoneSourceTexture != 0)
             drawTouchOverlay(phoneSourceTexture, phoneSourceWidth, phoneSourceHeight,
                              w / factor, h / factor);
+        else if (mainWindow->getWindowID() == 0)
+            emuInstance->zoomAllowed.store(true, std::memory_order_relaxed);
     }
 
     osdUpdate();
@@ -1508,6 +1511,13 @@ void ScreenPanelGL::pollOverlayController(float logicalWidth, float logicalHeigh
     // This runs on the emulator thread, which also owns the SDL joystick.
     const float dt = overlayLastStickMs ? std::clamp((now - overlayLastStickMs) / 1000.f, 0.f, 0.1f) : 0.f;
     overlayLastStickMs = now;
+
+    // Held directions tell the overlay when the player is walking around, so
+    // it can learn which screen to keep out of the way. DS keys are active low.
+    const melonDS::u32 keys = emuInstance->getInputMask();
+    overlay->noteMovement((keys & 0x030) != 0x030, (keys & 0x0C0) != 0x0C0, dt);
+
+    emuInstance->zoomAllowed.store(!zoomExploreOnly || overlay->exploring(), std::memory_order_relaxed);
 
     if (overlayStickEnabled)
     {
@@ -1693,7 +1703,20 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
     }
 
-    const float pad = 56.f * std::max(0.4f, logicalHeight / 1080.f);
+    if (frame.backdropAlpha > 0.f)
+    {
+        const QRectF& b = frame.backdrop;
+        const float spread = 60.f * std::max(0.4f, logicalHeight / 1080.f);
+        glUniform1i(overlayModeULoc, 4);
+        glUniform1f(overlayAlphaULoc, frame.backdropAlpha);
+        glUniform1f(overlayRadiusULoc, frame.backdropRadius);
+        glUniform4f(overlayBoxULoc, b.x(), b.y(), b.width(), b.height());
+        glUniform4f(overlayRectULoc, b.x() - spread, b.y() - spread,
+                    b.width() + 2 * spread, b.height() + 2 * spread);
+        glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
+    }
+
+    const float pad = 32.f * std::max(0.4f, logicalHeight / 1080.f);
     for (const TouchOverlay::DrawItem& item : frame.items)
     {
         const QRectF& d = item.dst;
@@ -1703,7 +1726,6 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         glUniform1f(overlayAlphaULoc, item.alpha);
         glUniform1f(overlayHoverULoc, item.hover);
         glUniform1f(overlayPressULoc, item.press);
-        glUniform4f(overlayAccentULoc, item.accent.redF(), item.accent.greenF(), item.accent.blueF(), 1.f);
         glUniform3f(overlayRippleULoc, item.ripple.x(), item.ripple.y(), item.rippleT);
 
         // Shadow and glow extend past the panel.
@@ -1725,7 +1747,6 @@ void ScreenPanelGL::drawTouchOverlay(GLuint sourceTexture, int sourceWidth, int 
         glUniform4f(overlayRectULoc, c.x() - size, c.y() - size, size * 2, size * 2);
         glUniform1f(overlayAlphaULoc, frame.cursorAlpha);
         glUniform1f(overlayPressULoc, frame.cursorPress);
-        glUniform4f(overlayAccentULoc, 0.55f, 0.75f, 1.f, 1.f);
         glDrawArrays(GL_TRIANGLES, 0, 2 * 3);
     }
 

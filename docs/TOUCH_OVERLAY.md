@@ -1,93 +1,148 @@
 <!-- Copyright (C) 2026 WideMelon contributors -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Touch overlay
+# Touch screen on one screen
 
-The touch overlay plays DS games on one screen. The top screen fills the
-window and the touchscreen appears as floating glass panels only when it is
-needed. Each kind of screen has its own layout: battle commands and moves are
-split into separate buttons stacked in the widescreen side band (clear of the
-HP boxes), menus and the Pokédex get a card beside the action, and naming
-screens get a large centred keyboard with the game dimmed behind it.
+WideMelon can play DS games on a single screen. The top screen fills the
+window, and the touch screen comes up beside the action only while a screen
+needs it. There is nothing to set up: it works from the first launch and learns
+the rest while you play.
 
-Screens are recognised from a small picture of the touchscreen, never from game
-memory, so ROM hacks that move memory around work the same as the original game.
-Recognition ignores overall brightness, so screens are still recognised while
-they fade in or out.
+## How it behaves
 
-## Turning it on
+- **Every screen starts as a side panel.** The whole touch screen is shown at
+  an even pixel scale on the right-hand side, with a thin outline and a soft
+  shadow so it reads as part of the game.
+- **It stays away while you walk around.** Once you have walked a couple of
+  seconds in each direction (left/right and up/down) on the same touch screen,
+  that screen is remembered as the exploration screen and hidden from then on.
+- **You choose how any other screen looks, once.** Press the *Change this
+  screen's style* button (or right-click the game) while a screen is up to step
+  through the styles. The choice is remembered for that screen.
 
-**View > Touch overlay > Enable touch overlay** (on by default), or right-click
-the game, which also works in fullscreen. The overlay is active when:
+Screens are recognised from a small picture of the touch screen, never from
+game memory, so ROM hacks that move memory around behave like the original
+game. Recognition ignores overall brightness, so fades do not confuse it.
+What is remembered is stored per game; a ROM hack never shares it with its
+base game.
 
-- the OpenGL renderer is in use,
-- it is the main window (extra windows keep the normal layout),
-- the screen is not rotated, and
-- no phone is connected as the touchscreen.
+## Styles
 
-The menu says why when the overlay is enabled but inactive.
+| Style | What it shows |
+| --- | --- |
+| Side panel | The whole touch screen beside the action. The default. |
+| Small corner | The whole touch screen, smaller, in the bottom corner. |
+| Battle buttons | Fight, Pokémon, Bag and Run as separate buttons in a column. |
+| Move buttons | The four moves and Cancel as separate buttons in a column. |
+| Large, centred | A large touch screen in the middle with the game dimmed, for naming screens and anything that needs room. |
+| Hidden | Nothing. Use it for screens that never need a touch. |
 
-## Teaching screens
-
-The overlay shows a generic card for screens it has not seen before. Teach it
-each screen once, while that screen is on the touchscreen (right-click >
-**Teach this screen as**):
-
-1. On the overworld: **Hide (idle screen)**. After this, the overlay stays
-   hidden while you walk around and appears for everything else. The
-   *teach screen as Hide* hotkey does this without the menu.
-2. In battle, on the command screen: **Battle: commands**.
-3. On the move list: **Battle: moves**.
-4. Bag and party pages in battle: **Battle: bag / party**.
-5. The X menu, the Pokédex and naming screens: **Menu**, **Pokedex / summary**, **Keyboard**.
-
-Taught screens are stored per game, so a ROM hack never shares them with its
-base game. Teaching a screen also saves a picture of it in `snapshots`.
-**Forget taught screens for this game** starts over. The menu shows how the
-current screen is recognised (**This screen: …**).
+The button regions of *Battle buttons* and *Move buttons* follow Pokémon
+Black 2's battle touch screen. A hack that redraws those screens may need the
+regions adjusted; see [Customising styles](#customising-styles). The side
+panel always works, whatever the game draws.
 
 ## Controls
 
-| Action | Mouse | Controller |
-| --- | --- | --- |
-| Tap a panel | Click (drag works too) | Move the cursor with the right stick, press the *tap at cursor* hotkey |
-| Show or hide the overlay | Right-click > Show/hide now | *Show/hide touch overlay* hotkey |
-| Teach the current screen as hidden | Right-click > Teach this screen as > Hide | *Teach screen as Hide* hotkey |
+Everything here can be put on any key or controller button in
+**Config > Controls... > Zoom and touch screen**.
 
-Set the hotkeys in **Config > Input and hotkeys > General hotkeys**. Suggested
-for a DualShock 4: L2 for show/hide, R3 for tap at cursor. The right stick
-works on any controller SDL knows (DualShock, DualSense, Xbox, Switch Pro); the
-cursor fades after a few seconds, and moving the mouse hands control back to the
-mouse. A touch is released automatically if the panel under it goes away.
+| Function | Keyboard | Recommended controller layout |
+| --- | --- | --- |
+| Zoom in (hold) | `=` | R2 |
+| Zoom out (hold) | `-` | L2 |
+| Reset zoom | `0` | L2 + R2 together |
+| Show / hide touch screen | `T` | L3 (press the left stick) |
+| Tap at the pointer | not set | R3 (press the right stick) |
+| Change this screen's style | `Y` | Touchpad click |
+| Hide on this screen | not set | not set |
+
+With a mouse, click or drag on the panels. With a controller, the right stick
+moves a pointer over the panels and *Tap at the pointer* touches there. The
+pointer fades after a few seconds, and moving the mouse hands control back to
+the mouse. A touch is released automatically if the panel under it goes away.
+
+### Controller setup
+
+The home page shows the connected controller. **Set up automatically** applies
+the recommended layout in one click: the DS buttons in their usual places
+(Circle is A, Cross is B, Triangle is X, Square is Y, L1/R1, Options is Start,
+Share is Select, D-pad and left stick to move) plus the functions in the table
+above. The same button is in **Config > Controls...** as *Use recommended
+layout*. The controller column there shows button names (Cross, L2, ...) for
+controllers SDL knows and numbers for the rest.
+
+## Zoom
+
+Hold *Zoom in* or *Zoom out* to move the 3D view between 50% and 200%. The
+view moves smoothly while the button is held and settles on 100% when you stop
+close to it. The zoom level is remembered between sessions.
+
+**Zoom only while exploring** (on by default) returns the view to 100% whenever
+a screen other than the exploration screen is up, so battles and menus always
+look the way the game intended, and the zoom comes back when you return to
+walking around.
+
+Zooming out shows more of the world only where the game draws it. Games stop
+drawing a little past the edge of their own view, so far zoom levels can show
+empty edges or scenery appearing late. Zooming in is not limited that way.
+Zoom applies to 3D drawn on the top screen; 2D layers stay as they are.
 
 ## Options
 
-Right-click the game (or View > Touch overlay):
+Right-click the game, or use **View > Touch screen**:
 
-- **Panel size**: Small, Medium, Large, Extra large.
-- **Battle buttons side**: Right or Left (mirrors every layout).
-- **Right stick moves a cursor**: turn off if the right stick is mapped to something else.
+- **Show the touch screen over the game**: the main switch. Also on the home
+  page.
+- **Show or hide it now**: the same as the *Show / hide touch screen* button.
+  A different kind of screen cancels a manual show or hide.
+- **On this screen, show it as**: the style of the screen that is up now.
+- **Size**: Small, Medium, Large, Extra large.
+- **Side of the screen**: Right or Left.
+- **Right stick moves a pointer**: turn off if the right stick is mapped to
+  something else.
+- **Zoom only while exploring**.
+- **Advanced**: forget what was remembered for this game, save a picture of
+  the touch screen, and open the overlay folder.
 
-## Customising layouts
+The touch screen is drawn over the game when the OpenGL renderer is in use, in
+the main window, with no screen rotation and no phone connected as the touch
+screen. The menu says so when it is switched on but cannot be shown.
 
-**Open overlay folder** opens:
+## Customising styles
 
-- `overlay_layouts.defaults.json`: the built-in layouts, for reference. It is
+**Advanced > Open overlay folder** opens:
+
+- `overlay_layouts.defaults.json`: the built-in styles, for reference. It is
   rewritten on every start, so do not edit it.
-- `overlay_layouts.json` (create it): layout changes for every game. Copy the
-  entries you want to change from the defaults file into
-  `{"layouts": [ ... ]}`.
+- `overlay_layouts.json` (create it): changes for every game. Copy the entries
+  you want to change from the defaults file into `{"layouts": [ ... ]}`.
 - `layouts/<GAMECODE>.json` (create it): changes for one game, for example
   `layouts/IMWE.json`. These win over `overlay_layouts.json`.
-- `screens/`: taught screens, one file per game.
-- `snapshots/`: touchscreen pictures, useful for measuring regions.
+- `screens/`: what has been remembered, one file per game.
+- `snapshots/`: touch screen pictures, useful for measuring regions.
 
-For each panel, `src` is the region of the 256×192 touchscreen in DS pixels;
-`anchor` (`left`, `right`, `top`, `bottom`, a corner, or `center`) places it;
-`dx`, `dy` and `height` are fractions of the window height; `radius` is the
-corner radius; `accent` is the glow colour. Restart the game after editing. If a
-file has an error, the overlay says so on screen and uses the defaults.
+Each style has:
 
-The default battle regions follow Pokémon Black 2's battle touchscreen. Hacks
-that redraw the battle screen may need their `src` regions adjusted from a
-snapshot.
+- `id` and `label`: the name used in files and the name shown in the menu. An
+  entry with an existing `id` replaces that style; a new `id` adds a style.
+- `anchor`: `left`, `right`, `top`, `bottom`, a corner such as `bottom-right`,
+  or `center`.
+- `size`: how tall the whole touch screen would be, as a fraction of the window
+  height. The result is snapped to half-pixel steps so the picture stays even.
+- `dx`, `dy`: an offset, as fractions of the window height.
+- `gap`: the space between panels, as a fraction of the window height.
+- `radius`: the corner radius in pixels at 1080p.
+- `dim`: darken the game behind the panels.
+- `hidden`: show nothing.
+- `panels`: one or more regions. `src` is `[x, y, width, height]` on the
+  256×192 touch screen in DS pixels. Panels are stacked in a column in the
+  order given.
+
+Restart the game after editing. If a file has an error, a message says so on
+screen and the built-in styles are used.
+
+To fit the battle buttons to a hack: open the battle screen, use **Advanced >
+Save a picture of the touch screen**, measure each button in the picture, and
+put the regions in `layouts/<GAMECODE>.json` under the `battle` and
+`battle_moves` ids.

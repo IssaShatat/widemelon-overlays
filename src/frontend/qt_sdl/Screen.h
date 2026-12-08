@@ -113,6 +113,7 @@ protected:
     std::atomic<bool> overlayTouching{false};
     std::atomic<int> overlayTouchEpoch{0};
     bool overlayStickEnabled = true;
+    bool zoomExploreOnly = true;
 
     void contextMenuEvent(QContextMenuEvent* event) override;
 
@@ -271,7 +272,7 @@ private:
     GLuint overlayShader = 0;
     GLint overlayScreenSizeULoc = -1, overlayRectULoc = -1, overlayBoxULoc = -1;
     GLint overlaySrcULoc = -1, overlayRadiusULoc = -1, overlayAlphaULoc = -1;
-    GLint overlayHoverULoc = -1, overlayPressULoc = -1, overlayAccentULoc = -1;
+    GLint overlayHoverULoc = -1, overlayPressULoc = -1;
     GLint overlayModeULoc = -1;
     GLuint overlaySourceFramebuffer = 0;
     GLint overlayScaleULoc = -1, overlayRippleULoc = -1;

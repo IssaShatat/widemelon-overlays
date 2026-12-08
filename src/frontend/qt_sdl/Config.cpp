@@ -109,6 +109,7 @@ DefaultList<bool> DefaultBools =
     {"Instance*.Window*.ShowOSD", true},
     {"Instance*.Window*.TouchOverlay", true},
     {"Instance*.Window*.TouchOverlayStick", true},
+    {"Instance*.Window*.ZoomExploreOnly", true},
     {"Emu.DirectBoot", true},
     {"Instance*.DS.Battery.LevelOkay", true},
     {"Instance*.DSi.Battery.Charging", true},
@@ -826,8 +827,35 @@ void Save()
     if (!Platform::CheckFileWritable(cfgpath))
         return;
 
+    // Write the new settings beside the old ones and swap them in afterwards,
+    // so quitting or losing power part-way never leaves an empty settings file.
+    const std::filesystem::path target = std::filesystem::u8path(cfgpath);
+    std::filesystem::path pending = target;
+    pending += ".new";
+
+    {
+        std::ofstream file;
+        file.open(pending, std::ofstream::out | std::ofstream::trunc);
+        if (file.is_open())
+        {
+            file << RootTable;
+            file.flush();
+            const bool written = file.good();
+            file.close();
+
+            std::error_code err;
+            if (written)
+            {
+                std::filesystem::rename(pending, target, err);
+                if (!err) return;
+            }
+            std::filesystem::remove(pending, err);
+        }
+    }
+
+    // The folder may not allow new files; fall back to writing in place.
     std::ofstream file;
-    file.open(std::filesystem::u8path(cfgpath), std::ofstream::out | std::ofstream::trunc);
+    file.open(target, std::ofstream::out | std::ofstream::trunc);
     file << RootTable;
     file.close();
 }

@@ -18,6 +18,8 @@
 
 #include "WideMelon.h"
 #include "WideMelonSetup.h"
+#include "HomePage.h"
+#include "InputConfig/ControllerSupport.h"
 #include "PhoneBridge.h"
 #include "PhoneScreenDialog.h"
 #include "NDS.h"
@@ -591,7 +593,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             connect(actShowOSD, &QAction::triggered, this, &MainWindow::onChangeShowOSD);
 
             menu->addSeparator();
-            menuTouchOverlay = menu->addMenu("Touch overlay");
+            menuTouchOverlay = menu->addMenu("Touch screen");
             connect(menuTouchOverlay, &QMenu::aboutToShow, this, [this] {
                 populateTouchOverlayMenu(menuTouchOverlay);
             });
@@ -608,10 +610,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actPreferences->setMenuRole(QAction::PreferencesRole);
 #endif
 
-            actInputConfig = menu->addAction("Input and hotkeys");
+            actInputConfig = menu->addAction("Controls...");
             connect(actInputConfig, &QAction::triggered, this, &MainWindow::onOpenInputConfig);
 
-            actWideMelonSettings = menu->addAction("WideMelon settings...");
+            actWideMelonSettings = menu->addAction("Picture and display...");
             connect(actWideMelonSettings, &QAction::triggered, this, &MainWindow::onOpenWideMelonSettings);
 
             actPhoneScreenSettings = menu->addAction("Phone screen & controller...");
@@ -847,10 +849,7 @@ void MainWindow::createScreenPanel()
     if (oldpanel)
     {
         homePanel = nullptr;
-        homeRecentList = nullptr;
-        homePhoneServerButton = nullptr;
-        homePhoneQr = nullptr;
-        homePhoneHint = nullptr;
+        homeStateValid = false;
         delete oldpanel;
     }
 
@@ -914,271 +913,125 @@ void MainWindow::createHomePanel()
     if (windowID != 0 || !panel)
         return;
 
-    homePanel = new QWidget(panel);
-    homePanel->setObjectName("widemelonHome");
-    homePanel->setAttribute(Qt::WA_NativeWindow, true);
-    homePanel->setAttribute(Qt::WA_StyledBackground, true);
-    homePanel->setStyleSheet(R"(
-        QWidget#widemelonHome {
-            background: #000000;
-        }
-        QLabel#widemelonRecentTitle {
-            color: rgba(255, 255, 255, 210);
-            font-size: 15px;
-            font-weight: 600;
-        }
-        QLabel#widemelonPhoneHint {
-            color: #ffffff;
-            font-size: 13px;
-        }
-        QListWidget#widemelonRecentList {
-            color: rgba(255, 255, 255, 235);
-            background: rgba(32, 34, 38, 217);
-            border: 1px solid rgba(255, 255, 255, 52);
-            border-radius: 10px;
-            padding: 5px;
-            outline: none;
-            font-size: 11px;
-        }
-        QListWidget#widemelonRecentList::item {
-            border-radius: 6px;
-            padding: 8px 10px;
-        }
-        QListWidget#widemelonRecentList::item:hover {
-            background: rgba(255, 255, 255, 28);
-        }
-        QListWidget#widemelonRecentList::item:selected {
-            background: rgba(94, 151, 78, 150);
-        }
-        QPushButton[class~="widemelonHomeButton"] {
-            color: white;
-            min-height: 38px;
-            padding: 0 12px;
-            border-radius: 8px;
-            border: 1px solid rgba(255, 255, 255, 72);
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                        stop:0 rgba(145, 149, 157, 217),
-                                        stop:0.48 rgba(108, 112, 120, 217),
-                                        stop:1 rgba(72, 76, 84, 217));
-            font-size: 14px;
-            font-weight: 600;
-        }
-        QPushButton[class~="widemelonHomeButton"]:hover {
-            border-color: rgba(255, 255, 255, 125);
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                        stop:0 rgba(162, 166, 174, 217),
-                                        stop:0.5 rgba(122, 126, 134, 217),
-                                        stop:1 rgba(82, 86, 94, 217));
-        }
-        QPushButton[class~="widemelonHomeButton"]:pressed {
-            padding-top: 2px;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                        stop:0 rgba(70, 74, 82, 217),
-                                        stop:1 rgba(125, 129, 137, 217));
-        }
-    )");
+    auto* home = new HomePage(panel);
+    // The page sits over the OpenGL surface, so it needs its own native window.
+    home->setAttribute(Qt::WA_NativeWindow, true);
+    homePanel = home;
 
-    auto pageLayout = new QVBoxLayout(homePanel);
-    pageLayout->setContentsMargins(24, 20, 24, 24);
-    pageLayout->addStretch(2);
-
-    auto content = new QWidget(homePanel);
-    content->setMaximumWidth(620);
-    auto contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(0, 0, 0, 0);
-    contentLayout->setSpacing(10);
-
-    auto logo = new QLabel(content);
-    logo->setAlignment(Qt::AlignCenter);
-    logo->setPixmap(QPixmap(":/widemelon-logo").scaled(230, 160, Qt::KeepAspectRatio,
-                                                       Qt::SmoothTransformation));
-    logo->setMinimumHeight(120);
-    contentLayout->addWidget(logo);
-    contentLayout->addSpacing(8);
-
-    auto recentTitle = new QLabel("Recent ROMs", content);
-    recentTitle->setObjectName("widemelonRecentTitle");
-    contentLayout->addWidget(recentTitle);
-
-    homeRecentList = new QListWidget(content);
-    homeRecentList->setObjectName("widemelonRecentList");
-    homeRecentList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    homeRecentList->setWordWrap(true);
-    homeRecentList->setTextElideMode(Qt::ElideNone);
-    homeRecentList->setUniformItemSizes(false);
-    homeRecentList->setMinimumHeight(220);
-    homeRecentList->setMaximumHeight(380);
-    contentLayout->addWidget(homeRecentList);
-    contentLayout->addSpacing(8);
-
-    const auto makeIcon = [](int kind)
-    {
-        QPixmap pixmap(64, 64);
-        pixmap.fill(Qt::transparent);
-        pixmap.setDevicePixelRatio(2.0);
-
-        QPainter painter(&pixmap);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor(255, 255, 255, 235), 2.2,
-                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.setBrush(Qt::NoBrush);
-
-        if (kind == 0) {
-            painter.drawRoundedRect(QRectF(4.5, 5.5, 23, 16), 2.5, 2.5);
-            painter.drawLine(QPointF(16, 22), QPointF(16, 27));
-            painter.drawLine(QPointF(11, 27), QPointF(21, 27));
-        }
-        else if (kind == 1)
-        {
-            painter.drawRoundedRect(QRectF(9, 3.5, 14, 25), 3.2, 3.2);
-            painter.drawLine(QPointF(13, 7), QPointF(19, 7));
-            painter.drawPoint(QPointF(16, 25));
-        }
+    connect(home, &HomePage::playRequested, this, [this](const QString& path) { openRecentFile(path); });
+    connect(home, &HomePage::openRequested, this, &MainWindow::onOpenFile);
+    connect(home, &HomePage::advancedPictureRequested, this, &MainWindow::onOpenWideMelonSettings);
+    connect(home, &HomePage::phoneRequested, this, &MainWindow::onOpenPhoneScreenSettings);
+    connect(home, &HomePage::controlsRequested, this, &MainWindow::onOpenInputConfig);
+    connect(home, &HomePage::pictureChanged, this, [](int viewWidth, int scale, bool fullscreen) {
+        WideMelon::SavePictureSettings({viewWidth, scale, fullscreen});
+    });
+    connect(home, &HomePage::restartRequested, this, [this] {
+        Config::Save();
+        if (WideMelon::StartNewInstance())
+            close();
         else
-        {
-            QPainterPath folder;
-            folder.moveTo(3.5, 9);
-            folder.lineTo(12, 9);
-            folder.lineTo(15, 12);
-            folder.lineTo(28.5, 12);
-            folder.lineTo(26, 26.5);
-            folder.lineTo(5.5, 26.5);
-            folder.closeSubpath();
-            painter.drawPath(folder);
-        }
-
-        return QIcon(pixmap);
-    };
-
-    const auto makeButton = [content](const QIcon& icon, const QString& description)
-    {
-        auto button = new QPushButton(content);
-        button->setIcon(icon);
-        button->setIconSize(QSize(22, 22));
-        button->setToolTip(description);
-        button->setAccessibleName(description);
-        button->setProperty("class", "widemelonHomeButton");
-        auto shadow = new QGraphicsDropShadowEffect(button);
-        shadow->setBlurRadius(12);
-        shadow->setOffset(0, 3);
-        shadow->setColor(QColor(0, 0, 0, 150));
-        button->setGraphicsEffect(shadow);
-        return button;
-    };
-
-    auto buttonLayout = new QHBoxLayout();
-    buttonLayout->setContentsMargins(0, 0, 0, 0);
-    buttonLayout->setSpacing(8);
-    auto displayButton = makeButton(makeIcon(0), "Display & resolution");
-    auto phoneButton = makeButton(makeIcon(1), "Phone connection");
-    auto openButton = makeButton(makeIcon(2), "Open ROM…");
-    buttonLayout->addWidget(displayButton, 1);
-    buttonLayout->addWidget(phoneButton, 1);
-    buttonLayout->addWidget(openButton, 1);
-    contentLayout->addLayout(buttonLayout);
-
-    homePhoneServerButton = makeButton(QIcon(), "Start phone server");
-    homePhoneServerButton->setText("Start phone server");
-    contentLayout->addWidget(homePhoneServerButton);
-
-    homePhoneQr = new QLabel(content);
-    homePhoneQr->setAlignment(Qt::AlignCenter);
-    homePhoneQr->setFixedSize(184, 184);
-    contentLayout->addWidget(homePhoneQr, 0, Qt::AlignHCenter);
-
-    homePhoneHint = new QLabel("Scan this QR code with your phone", content);
-    homePhoneHint->setObjectName("widemelonPhoneHint");
-    homePhoneHint->setAlignment(Qt::AlignCenter);
-    contentLayout->addWidget(homePhoneHint);
-
-    connect(displayButton, &QPushButton::clicked, this, &MainWindow::onOpenWideMelonSettings);
-    connect(phoneButton, &QPushButton::clicked, this, &MainWindow::onOpenPhoneScreenSettings);
-    connect(openButton, &QPushButton::clicked, this, &MainWindow::onOpenFile);
-    connect(homePhoneServerButton, &QPushButton::clicked, this, [this]
-    {
-        PhoneBridgeManager* bridge = emuInstance->getPhoneBridge();
-        if (!bridge) return;
-        if (bridge->isListening())
-        {
-            bridge->stop();
-            return;
-        }
-        if (!bridge->start())
-            QMessageBox::warning(this, "Phone bridge unavailable", bridge->lastError());
+            QMessageBox::warning(this, "WideMelon", "Could not restart. Close WideMelon and open it again.");
     });
-    connect(homeRecentList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item)
-    {
-        openRecentFile(item->data(Qt::UserRole).toString());
+    connect(home, &HomePage::recommendedControlsRequested, this, [this] {
+        if (!ControllerSupport::applyRecommendedLayout(emuInstance))
+            QMessageBox::information(this, "Controller",
+                "This controller has no standard layout that WideMelon knows. "
+                "Use Change controls to map its buttons.");
+        updateHomePanel();
+    });
+    connect(home, &HomePage::overlayEnabledChanged, this, [this](bool enabled) {
+        onChangeTouchOverlay(enabled);
+    });
+    connect(home, &HomePage::overlaySizeChanged, this, [this](int size) {
+        windowCfg.SetInt("TouchOverlaySize", std::clamp(size, 0, 3));
+        Config::Save();
+        emit screenLayoutChange();
     });
 
-    pageLayout->addWidget(content, 0, Qt::AlignHCenter);
-    pageLayout->addStretch(3);
+    // Controllers come and go; the page follows while it is on screen.
+    if (!homeRefreshTimer)
+    {
+        homeRefreshTimer = new QTimer(this);
+        homeRefreshTimer->setInterval(1500);
+        connect(homeRefreshTimer, &QTimer::timeout, this, [this] {
+            if (homePanel && homePanel->isVisible()) updateHomePanel();
+        });
+        homeRefreshTimer->start();
+    }
 
     panel->installEventFilter(this);
     homePanel->setGeometry(panel->rect());
     updateHomePanel();
-    if (PhoneBridgeManager* bridge = emuInstance->getPhoneBridge())
-    {
-        connect(bridge, &PhoneBridgeManager::statusChanged,
-                this, &MainWindow::updateHomePhoneUi, Qt::UniqueConnection);
-        connect(bridge, &PhoneBridgeManager::connectionChanged,
-                this, &MainWindow::updateHomePhoneUi, Qt::UniqueConnection);
-        connect(bridge, &PhoneBridgeManager::pairingChanged,
-                this, &MainWindow::updateHomePhoneUi, Qt::UniqueConnection);
-    }
-    updateHomePhoneUi();
     homePanel->setVisible(!emuThread->emuIsActive());
     homePanel->raise();
 }
 
 void MainWindow::updateHomePhoneUi()
 {
-    if (!homePhoneServerButton || !homePhoneQr || !homePhoneHint)
-        return;
-
-    PhoneBridgeManager* bridge = emuInstance ? emuInstance->getPhoneBridge() : nullptr;
-    const bool listening = bridge && bridge->isListening();
-    homePhoneServerButton->setText(listening ? "Stop phone server" : "Start phone server");
-    homePhoneServerButton->setAccessibleName(homePhoneServerButton->text());
-
-    const QString pairingUrl = listening ? bridge->pairingUrl() : QString();
-    homePhoneQr->setVisible(!pairingUrl.isEmpty());
-    homePhoneHint->setVisible(!pairingUrl.isEmpty());
-    if (!pairingUrl.isEmpty())
-        homePhoneQr->setPixmap(WideMelon::CreatePhonePairingQrCode(pairingUrl, 184));
-    else
-        homePhoneQr->clear();
+    // The phone connection has its own dialog; the home page only links to it.
 }
 
 void MainWindow::updateHomePanel()
 {
-    if (!homeRecentList)
+    auto* home = qobject_cast<HomePage*>(homePanel);
+    if (!home)
         return;
 
-    homeRecentList->clear();
+    HomePage::State state;
+
     const int count = std::min(kMaxRecentROMs, static_cast<int>(recentFileList.size()));
     for (int i = 0; i < count; ++i)
     {
         const QString fullPath = recentFileList.at(i);
         const QString archivePath = fullPath.section('|', 0, 0);
         const QString archiveMember = fullPath.section('|', 1, 1);
-        QString displayName = archiveMember.isEmpty()
-            ? QFileInfo(archivePath).fileName()
-            : QFileInfo(archiveMember).fileName();
-        if (displayName.isEmpty())
-            displayName = fullPath;
+        const QFileInfo info(archiveMember.isEmpty() ? archivePath : archiveMember);
 
-        auto item = new QListWidgetItem(displayName, homeRecentList);
-        item->setData(Qt::UserRole, fullPath);
-        item->setToolTip(fullPath);
+        HomePage::Game game;
+        game.path = fullPath;
+        game.title = info.completeBaseName().replace('_', ' ');
+        if (game.title.isEmpty()) game.title = fullPath;
+        game.folder = QDir::toNativeSeparators(QFileInfo(archivePath).absolutePath());
+        state.recent.append(game);
     }
 
-    if (count == 0)
+    const WideMelon::PictureSettings saved = WideMelon::SavedPictureSettings();
+    const WideMelon::PictureSettings active = WideMelon::ActivePictureSettings();
+    state.viewWidth = saved.viewWidth;
+    state.scale = saved.scale;
+    state.fullscreen = saved.fullscreen;
+    state.activeViewWidth = active.viewWidth;
+    state.activeScale = active.scale;
+
+    state.overlayEnabled = windowCfg.GetBool("TouchOverlay");
+    state.overlaySize = std::clamp(windowCfg.GetInt("TouchOverlaySize"), 0, 3);
+
+    state.controllerName = ControllerSupport::controllerName(emuInstance);
+    state.controllerMapped = ControllerSupport::hasControllerMappings(emuInstance);
     {
-        auto item = new QListWidgetItem("No recent ROMs yet", homeRecentList);
-        item->setFlags(Qt::NoItemFlags);
-        item->setForeground(QColor(255, 255, 255, 125));
+        auto mutex = emuInstance->getJoyMutex();
+        SDL_LockMutex(mutex.get());
+        state.controllerKnown = !ControllerSupport::recommendedLayout(emuInstance->getController()).empty();
+        SDL_UnlockMutex(mutex.get());
     }
+
+    // Rebuilding the page while a list is open would close it under the pointer.
+    if (QApplication::activePopupWidget())
+        return;
+    if (state.recent.size() == homeState.recent.size() &&
+        std::equal(state.recent.begin(), state.recent.end(), homeState.recent.begin(),
+                   [](const HomePage::Game& a, const HomePage::Game& b) { return a.path == b.path; }) &&
+        state.viewWidth == homeState.viewWidth && state.scale == homeState.scale &&
+        state.fullscreen == homeState.fullscreen && state.overlayEnabled == homeState.overlayEnabled &&
+        state.overlaySize == homeState.overlaySize && state.controllerName == homeState.controllerName &&
+        state.controllerMapped == homeState.controllerMapped &&
+        state.controllerKnown == homeState.controllerKnown && homeStateValid)
+        return;
+
+    homeState = state;
+    homeStateValid = true;
+    home->setState(state);
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
@@ -2459,6 +2312,7 @@ void MainWindow::onChangeShowOSD(bool checked)
 void MainWindow::onChangeTouchOverlay(bool checked)
 {
     windowCfg.SetBool("TouchOverlay", checked);
+    Config::Save();
     emit screenLayoutChange();
 }
 
@@ -2471,64 +2325,70 @@ void MainWindow::onTouchOverlayToggled()
 void MainWindow::onTouchOverlayTeachHide()
 {
     if (panel && panel->touchOverlay() && panel->touchOverlayActive())
-        panel->touchOverlay()->teach("hide");
+        panel->touchOverlay()->setStyle("hide");
+}
+
+void MainWindow::onTouchOverlayCycleStyle()
+{
+    if (panel && panel->touchOverlay() && panel->touchOverlayActive())
+        panel->touchOverlay()->cycleStyle();
+}
+
+void MainWindow::onZoomChanged(int zoomQ12)
+{
+    globalCfg.SetInt("WideMelon.ZoomQ12", zoomQ12);
+    Config::Save();
 }
 
 void MainWindow::populateTouchOverlayMenu(QMenu* menu)
 {
     // Rebuilt every time it opens, so it always reflects the current settings,
-    // the layouts loaded from the overlay folder and what is on screen.
+    // the styles loaded from the overlay folder and what is on screen.
     menu->clear();
     TouchOverlay::Overlay* overlay = panel ? panel->touchOverlay() : nullptr;
     const bool enabled = windowCfg.GetBool("TouchOverlay");
     const bool active = panel && panel->touchOverlayActive();
+    const bool playing = active && overlay && emuInstance->emuIsActive();
 
-    QAction* actEnable = menu->addAction("Enable touch overlay");
+    QAction* actEnable = menu->addAction("Show the touch screen over the game");
     actEnable->setCheckable(true);
     actEnable->setChecked(enabled);
     connect(actEnable, &QAction::triggered, this, &MainWindow::onChangeTouchOverlay);
 
     if (enabled && !active)
     {
-        QAction* info = menu->addAction("Inactive: needs OpenGL, the main window, no screen rotation and no phone touchscreen");
-        info->setEnabled(false);
-    }
-    else if (active && overlay && emuInstance->emuIsActive())
-    {
-        QAction* info = menu->addAction("This screen: " + overlay->currentLayoutLabel());
+        QAction* info = menu->addAction("Off right now: needs OpenGL, the main window, no screen rotation and no phone touch screen");
         info->setEnabled(false);
     }
 
-    QAction* actShowHide = menu->addAction("Show/hide now");
-    actShowHide->setEnabled(active);
+    QAction* actShowHide = menu->addAction("Show or hide it now");
+    actShowHide->setEnabled(playing);
     connect(actShowHide, &QAction::triggered, this, &MainWindow::onTouchOverlayToggled);
 
-    menu->addSeparator();
-
-    QMenu* teach = menu->addMenu("Teach this screen as");
-    teach->setEnabled(active && overlay && emuInstance->emuIsActive());
+    // The style of the screen the game is showing right now. Picking one is
+    // remembered for that screen.
+    menu->addSection("On this screen, show it as");
     if (overlay)
     {
-        for (const auto& [id, label] : overlay->layoutChoices())
+        const QString current = overlay->currentStyleId();
+        auto* group = new QActionGroup(menu);
+        for (const auto& [id, label] : overlay->styles())
         {
-            if (id == "generic") continue;
-            QAction* act = teach->addAction(label);
-            const QString layoutId = id;
-            connect(act, &QAction::triggered, this, [this, layoutId] {
-                if (panel && panel->touchOverlay()) panel->touchOverlay()->teach(layoutId);
+            QAction* act = menu->addAction(label);
+            act->setCheckable(true);
+            act->setChecked(playing && id == current);
+            act->setEnabled(playing);
+            group->addAction(act);
+            const QString styleId = id;
+            connect(act, &QAction::triggered, this, [this, styleId] {
+                if (panel && panel->touchOverlay()) panel->touchOverlay()->setStyle(styleId);
             });
         }
     }
 
-    QAction* actForget = menu->addAction("Forget taught screens for this game");
-    actForget->setEnabled(active && overlay);
-    connect(actForget, &QAction::triggered, this, [this] {
-        if (panel && panel->touchOverlay()) panel->touchOverlay()->forgetAll();
-    });
+    menu->addSection("Options");
 
-    menu->addSeparator();
-
-    QMenu* size = menu->addMenu("Panel size");
+    QMenu* size = menu->addMenu("Size");
     {
         static const char* names[] = {"Small", "Medium", "Large", "Extra large"};
         const int current = std::clamp(windowCfg.GetInt("TouchOverlaySize"), 0, 3);
@@ -2541,12 +2401,13 @@ void MainWindow::populateTouchOverlayMenu(QMenu* menu)
             group->addAction(act);
             connect(act, &QAction::triggered, this, [this, i] {
                 windowCfg.SetInt("TouchOverlaySize", i);
+                Config::Save();
                 emit screenLayoutChange();
             });
         }
     }
 
-    QMenu* side = menu->addMenu("Battle buttons side");
+    QMenu* side = menu->addMenu("Side of the screen");
     {
         const int current = windowCfg.GetInt("TouchOverlaySide") == 1 ? 1 : 0;
         auto* group = new QActionGroup(side);
@@ -2559,28 +2420,47 @@ void MainWindow::populateTouchOverlayMenu(QMenu* menu)
             group->addAction(act);
             connect(act, &QAction::triggered, this, [this, i] {
                 windowCfg.SetInt("TouchOverlaySide", i);
+                Config::Save();
                 emit screenLayoutChange();
             });
         }
     }
 
-    QAction* actStick = menu->addAction("Right stick moves a cursor");
+    QAction* actStick = menu->addAction("Right stick moves a pointer");
     actStick->setCheckable(true);
     actStick->setChecked(windowCfg.GetBool("TouchOverlayStick"));
     connect(actStick, &QAction::triggered, this, [this](bool checked) {
         windowCfg.SetBool("TouchOverlayStick", checked);
+        Config::Save();
         emit screenLayoutChange();
     });
 
+    QAction* actZoom = menu->addAction("Zoom only while exploring");
+    actZoom->setCheckable(true);
+    actZoom->setChecked(windowCfg.GetBool("ZoomExploreOnly"));
+    connect(actZoom, &QAction::triggered, this, [this](bool checked) {
+        windowCfg.SetBool("ZoomExploreOnly", checked);
+        Config::Save();
+        emit screenLayoutChange();
+    });
+
+    QAction* actControls = menu->addAction("Buttons for these...");
+    connect(actControls, &QAction::triggered, this, &MainWindow::onOpenInputConfig);
+
     menu->addSeparator();
 
-    QAction* actSnapshot = menu->addAction("Save touchscreen snapshot");
-    actSnapshot->setEnabled(active && emuInstance->emuIsActive());
+    QMenu* advanced = menu->addMenu("Advanced");
+    QAction* actForget = advanced->addAction("Forget remembered screens for this game");
+    actForget->setEnabled(active && overlay);
+    connect(actForget, &QAction::triggered, this, [this] {
+        if (panel && panel->touchOverlay()) panel->touchOverlay()->forgetAll();
+    });
+    QAction* actSnapshot = advanced->addAction("Save a picture of the touch screen");
+    actSnapshot->setEnabled(playing);
     connect(actSnapshot, &QAction::triggered, this, [this] {
         if (panel && panel->touchOverlay()) panel->touchOverlay()->requestSnapshot();
     });
-
-    QAction* actFolder = menu->addAction("Open overlay folder");
+    QAction* actFolder = advanced->addAction("Open overlay folder");
     connect(actFolder, &QAction::triggered, this, [] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(emuDirectory + "/overlay"));
     });

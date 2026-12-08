@@ -52,15 +52,11 @@ static_assert(hk_addons.size() == hk_addons_labels.size());
 
 static constexpr std::initializer_list<int> hk_general =
 {
-    HK_Pause,
     HK_Reset,
     HK_FrameStep,
-    HK_FastForward,
-    HK_FastForwardToggle,
     HK_SlowMo,
     HK_SlowMoToggle,
     HK_FrameLimitToggle,
-    HK_FullscreenToggle,
     HK_Lid,
     HK_Mic,
     HK_SwapScreens,
@@ -68,23 +64,16 @@ static constexpr std::initializer_list<int> hk_general =
     HK_PowerButton,
     HK_VolumeUp,
     HK_VolumeDown,
-    HK_AudioMuteToggle,
-    HK_TouchOverlayToggle,
-    HK_TouchOverlayTap,
-    HK_TouchOverlayTeachHide
+    HK_AudioMuteToggle
 };
 
 static constexpr std::initializer_list<const char*> hk_general_labels =
 {
-    "Pause/resume",
     "Reset",
     "Frame step",
-    "Fast forward",
-    "Toggle fast forward",
     "Slow mo",
     "Toggle slow mo",
     "Toggle FPS limit",
-    "Toggle fullscreen",
     "Close/open lid",
     "Microphone",
     "Swap screens",
@@ -92,13 +81,34 @@ static constexpr std::initializer_list<const char*> hk_general_labels =
     "DSi Power button",
     "DSi Volume up",
     "DSi Volume down",
-    "Toggle audio mute",
-    "Show/hide touch overlay",
-    "Touch overlay: tap at cursor",
-    "Touch overlay: teach screen as Hide"
+    "Toggle audio mute"
 };
 
 static_assert(hk_general.size() == hk_general_labels.size());
+
+// WideMelon's own functions: the touch screen overlay and the 3D zoom.
+struct ModFunction
+{
+    int hotkey;
+    const char* label;
+    const char* help;
+};
+
+static constexpr ModFunction hk_mods[] =
+{
+    {HK_ZoomIn, "Zoom in", "Hold to move the camera closer."},
+    {HK_ZoomOut, "Zoom out", "Hold to see more of the world. Press with Zoom in to reset."},
+    {HK_ZoomReset, "Reset zoom", "Back to the game's own view."},
+    {HK_TouchOverlayToggle, "Show / hide touch screen", "Brings the touch screen up, or puts it away."},
+    {HK_TouchOverlayTap, "Tap at the pointer", "Touches where the right-stick pointer is."},
+    {HK_TouchOverlayStyle, "Change this screen's style", "Steps through side panel, corner, battle buttons, large and hidden."},
+    {HK_TouchOverlayTeachHide, "Hide on this screen", "Keeps the touch screen away whenever this screen is up."},
+    {HK_FastForward, "Fast forward", "Hold to speed the game up."},
+    {HK_FastForwardToggle, "Fast forward on / off", "Keeps the game sped up until pressed again."},
+    {HK_FullscreenToggle, "Fullscreen", "Switches between a window and fullscreen."},
+    {HK_Pause, "Pause", "Pauses and resumes the game."},
+};
+static constexpr int hk_mods_num = sizeof(hk_mods) / sizeof(hk_mods[0]);
 
 
 namespace Ui { class InputConfigDialog; }
@@ -113,6 +123,7 @@ public:
     ~InputConfigDialog();
 
     SDL_Joystick* getJoystick();
+    SDL_GameController* getController();
     std::shared_ptr<SDL_mutex> getJoyMutex();
 
     static InputConfigDialog* currentDlg;
@@ -146,6 +157,9 @@ private:
         const std::initializer_list<const char*>& labels,
         int* keymap, int* joymap);
     void setupKeypadPage();
+    void setupModsPage();
+    void applyRecommendedLayout();
+    void refreshJoyButtons();
 
     Ui::InputConfigDialog* ui;
 
@@ -154,6 +168,7 @@ private:
     int keypadKeyMap[12], keypadJoyMap[12];
     int addonsKeyMap[hk_addons.size()], addonsJoyMap[hk_addons.size()];
     int hkGeneralKeyMap[hk_general.size()], hkGeneralJoyMap[hk_general.size()];
+    int hkModsKeyMap[hk_mods_num], hkModsJoyMap[hk_mods_num];
     int joystickID;
 };
 

@@ -21,4 +21,19 @@ void OpenSettings(QWidget* parent);
 // Applies a profile supplied through WIDEMELON_* environment variables.
 void ApplyEnvironmentProfile();
 
+// The picture settings the home page offers. Saving stores them for the next
+// launch; the running process keeps the profile it started with.
+struct PictureSettings
+{
+    int viewWidth;
+    int scale;
+    bool fullscreen;
+};
+PictureSettings SavedPictureSettings();
+PictureSettings ActivePictureSettings();
+void SavePictureSettings(const PictureSettings& settings);
+
+// Starts a fresh copy of WideMelon. The caller closes this one afterwards.
+bool StartNewInstance();
+
 }

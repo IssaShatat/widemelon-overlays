@@ -159,10 +159,17 @@ signals:
     void screenEmphasisToggle();
     void touchOverlayToggle();
     void touchOverlayTeachHide();
+    void touchOverlayCycleStyle();
+    void zoomChanged(int zoomQ12);
 
     void syncVolumeLevel();
 
 private:
+    void updateZoom();
+    double zoomLastTime = 0.0;
+    bool zoomResetHeld = false;
+    bool zoomAdjusting = false;
+
     void handleMessages();
 
     void updateRenderer();

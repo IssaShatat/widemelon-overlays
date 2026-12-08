@@ -75,6 +75,11 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 {
     consoleType = globalCfg.GetInt("Emu.ConsoleType");
 
+    // The zoom level carries over between sessions; 0 means never set.
+    const int savedZoom = globalCfg.GetInt("WideMelon.ZoomQ12");
+    if (savedZoom >= 2048 && savedZoom <= 8192)
+        zoomUser = savedZoom / 4096.f;
+
     ndsSave = nullptr;
     cartType = -1;
     baseROMDir = "";

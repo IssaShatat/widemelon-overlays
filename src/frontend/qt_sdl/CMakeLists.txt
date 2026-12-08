@@ -7,6 +7,7 @@ set(SOURCES_QT_SDL
     main.cpp
     main_shaders.h
     Screen.cpp
+    HomePage.cpp
     TouchOverlay.cpp
     Window.cpp
     EmuInstance.cpp
@@ -22,6 +23,7 @@ set(SOURCES_QT_SDL
     PowerManagement/resources/battery.qrc
     InputConfig/InputConfigDialog.cpp
     InputConfig/MapButton.h
+    InputConfig/ControllerSupport.cpp
     InputConfig/resources/ds.qrc
     VideoSettingsDialog.cpp
     CameraSettingsDialog.cpp

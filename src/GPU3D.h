@@ -105,6 +105,9 @@ public:
 
     void VBlank() noexcept;
 
+    // WideMelon 3D zoom for the frame being built (1/4096 units).
+    s32 WideZoom = 4096;
+
     void SetRenderXPos(u16 xpos, u16 mask) noexcept;
     [[nodiscard]] u16 GetRenderXPos() const noexcept { return RenderXPos; }
 

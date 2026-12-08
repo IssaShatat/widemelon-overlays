@@ -19,6 +19,7 @@
 #ifndef WINDOW_H
 #define WINDOW_H
 
+#include "HomePage.h"
 #include "glad/glad.h"
 #include "ScreenLayout.h"
 #include "duckstation/gl/context.h"
@@ -182,6 +183,8 @@ private slots:
     void onChangeTouchOverlay(bool checked);
     void onTouchOverlayToggled();
     void onTouchOverlayTeachHide();
+    void onTouchOverlayCycleStyle();
+    void onZoomChanged(int zoomQ12);
     void onChangeLimitFramerate(bool checked);
     void onChangeAudioSync(bool checked);
 
@@ -205,10 +208,9 @@ private:
     QList<QString> recentFileList;
     QMenu *recentMenu;
     QWidget* homePanel = nullptr;
-    QListWidget* homeRecentList = nullptr;
-    QPushButton* homePhoneServerButton = nullptr;
-    QLabel* homePhoneQr = nullptr;
-    QLabel* homePhoneHint = nullptr;
+    QTimer* homeRefreshTimer = nullptr;
+    HomePage::State homeState;
+    bool homeStateValid = false;
     void updateRecentFilesMenu();
     void createHomePanel();
     void updateHomePanel();

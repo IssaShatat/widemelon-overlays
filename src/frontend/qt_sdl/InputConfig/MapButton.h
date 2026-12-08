@@ -180,6 +180,12 @@ public:
     {
     }
 
+    // Shows the mapping again after it was changed from outside.
+    void refresh()
+    {
+        if (!isChecked()) setText(mappingText());
+    }
+
 protected:
     void showEvent(QShowEvent* event) override
     {
@@ -193,6 +199,9 @@ protected:
             w = w->parentWidget();
             if (!w) break;
         }
+
+        // The controller's own button names need the dialog's controller.
+        if (!isChecked()) setText(mappingText());
     }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -302,7 +311,7 @@ private slots:
     {
         if (isChecked())
         {
-            setText("[press button/axis]");
+            setText("Press a button...");
             timerID = startTimer(50);
 
             memset(axesRest, 0, sizeof(axesRest));
@@ -329,57 +338,7 @@ private slots:
     }
 
 private:
-    QString mappingText()
-    {
-        int id = *mapping;
-
-        if (id == -1) return "None";
-
-        bool hasbtn = ((id & 0xFFFF) != 0xFFFF);
-        QString str;
-
-        if (hasbtn)
-        {
-            if (id & 0x100)
-            {
-                int hatnum = ((id >> 4) & 0xF) + 1;
-
-                switch (id & 0xF)
-                {
-                case 0x1: str = "Hat %1 up"; break;
-                case 0x2: str = "Hat %1 right"; break;
-                case 0x4: str = "Hat %1 down"; break;
-                case 0x8: str = "Hat %1 left"; break;
-                }
-
-                str = str.arg(hatnum);
-            }
-            else
-            {
-                str = QString("Button %1").arg((id & 0xFFFF) + 1);
-            }
-        }
-        else
-        {
-            str = "";
-        }
-
-        if (id & 0x10000)
-        {
-            int axisnum = ((id >> 24) & 0xF) + 1;
-
-            if (hasbtn) str += " / ";
-
-            switch ((id >> 20) & 0xF)
-            {
-            case 0: str += QString("Axis %1 +").arg(axisnum); break;
-            case 1: str += QString("Axis %1 -").arg(axisnum); break;
-            case 2: str += QString("Trigger %1").arg(axisnum); break;
-            }
-        }
-
-        return str;
-    }
+    QString mappingText();
 
     InputConfigDialog* parentDialog;
 

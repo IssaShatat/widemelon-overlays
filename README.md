@@ -112,14 +112,26 @@ yay -S widemelon-git
 
 ## Quick start
 
-1. Open WideMelon. Use the display button on the home screen when you want to
-   change the viewport, window resolution, or render scale for the next launch.
-2. Open a legally obtained `.nds` ROM with the folder button or **File > Open ROM**.
-3. The next time you start WideMelon, double-click the game in **Recent ROMs**.
-4. For phone play, start the phone server on the home screen and scan its QR code.
+1. Open WideMelon. The home page has everything for a first run: pick the
+   screen shape and 3D sharpness under **Picture** (they apply after a restart,
+   and the page offers one), and press **Set up automatically** under
+   **Controller** if a controller is connected.
+2. Press **Open a game...** and choose a legally obtained `.nds` ROM.
+3. Next time, press **Play** to continue the last game, or pick another one
+   from **Recent games**.
+4. For phone play, use **Use a phone as the touch screen** on the home page and
+   scan the QR code.
 
 You can also drag a ROM directly onto the WideMelon window. WideMelon does not
 include games, ROMs, commercial BIOS or firmware files, or saves.
+
+## One-screen play, zoom and controls
+
+The touch screen is drawn beside the game only while a screen needs it, so DS
+games play on a single widescreen display. The 3D view can be zoomed in and out
+while playing, and zoom, the touch screen and the other functions can be put on
+any key or controller button in **Config > Controls...**. See
+[docs/TOUCH_OVERLAY.md](docs/TOUCH_OVERLAY.md).
 
 ## Phone screen and controller
 

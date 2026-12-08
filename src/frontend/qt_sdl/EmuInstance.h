@@ -19,6 +19,7 @@
 #ifndef EMUINSTANCE_H
 #define EMUINSTANCE_H
 
+#include <atomic>
 #include <SDL2/SDL.h>
 
 #include "Platform.h"
@@ -61,6 +62,10 @@ enum
     HK_TouchOverlayToggle,
     HK_TouchOverlayTap,
     HK_TouchOverlayTeachHide,
+    HK_TouchOverlayStyle,
+    HK_ZoomIn,
+    HK_ZoomOut,
+    HK_ZoomReset,
     HK_MAX
 };
 
@@ -164,6 +169,14 @@ public:
     int getJoystickID() { return joystickID; }
     SDL_Joystick* getJoystick() { return joystick; }
     SDL_GameController* getController() { return controller; }
+    melonDS::u32 getInputMask() const { return inputMask; }
+
+    // 3D zoom chosen with the zoom hotkeys (1.0 = the game's own view). Only
+    // the emulator thread writes it. zoomAllowed is cleared by the touch
+    // overlay while the player is not exploring.
+    float zoomUser = 1.f;
+    float zoomShown = 1.f;
+    std::atomic<bool> zoomAllowed{true};
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     void touchScreen(int x, int y);

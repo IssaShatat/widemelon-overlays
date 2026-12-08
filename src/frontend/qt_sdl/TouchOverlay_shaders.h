@@ -47,8 +47,7 @@ uniform float uRadius;
 uniform float uAlpha;
 uniform float uHover;
 uniform float uPress;
-uniform vec4 uAccent;
-uniform int uMode;      // 0 = shadow and glow, 1 = panel content, 2 = backdrop dim, 3 = cursor
+uniform int uMode;      // 0 = shadow, 1 = panel, 2 = vignette, 3 = cursor, 4 = column backdrop
 uniform float uScale;   // window height / 1080, so effects keep their proportions
 uniform vec3 uRipple;   // tap ripple: x, y (logical pixels), progress 0..1 (negative = none)
 uniform vec2 uScreenSize;
@@ -70,7 +69,7 @@ void main()
         // Backdrop for focus screens: a soft vignette, darker at the edges.
         vec2 q = (fPixel / uScreenSize - 0.5) * vec2(uScreenSize.x / uScreenSize.y, 1.0);
         float v = smoothstep(0.25, 1.05, length(q));
-        float a = (0.30 + 0.30 * v) * uAlpha;
+        float a = (0.34 + 0.30 * v) * uAlpha;
         oColor = vec4(0.0, 0.0, 0.0, a);
         return;
     }
@@ -81,34 +80,38 @@ void main()
 
     if (uMode == 3)
     {
-        // Controller cursor: a bright ring with a soft halo; it tightens when pressed.
-        float radius = halfSize.x * (0.42 - 0.08 * uPress);
+        // Controller cursor: a white ring with a soft dark edge, so it reads
+        // on any background; it tightens when pressed.
+        float radius = halfSize.x * (0.40 - 0.07 * uPress);
         float dist = length(fPixel - center);
-        float ring = 1.0 - smoothstep(1.2, 2.6, abs(dist - radius));
-        float halo = exp(-max(dist - radius, 0.0) / 9.0) * 0.45;
-        float core = (1.0 - smoothstep(radius * 0.18, radius * 0.18 + 1.5, dist)) * 0.9;
-        float a = clamp(ring + halo * (1.0 - ring) + core, 0.0, 1.0) * uAlpha;
-        vec3 col = mix(uAccent.rgb, vec3(1.0), ring * 0.7 + core);
-        oColor = vec4(col * a, a);
+        float ring = 1.0 - smoothstep(1.0 * uScale, 2.4 * uScale, abs(dist - radius));
+        float edge = (1.0 - smoothstep(2.0 * uScale, 5.5 * uScale, abs(dist - radius))) * 0.45;
+        float core = 1.0 - smoothstep(radius * 0.14, radius * 0.14 + 1.5, dist);
+        float light = clamp(ring + core, 0.0, 1.0);
+        float a = clamp(light + edge * (1.0 - light), 0.0, 1.0) * uAlpha;
+        oColor = vec4(vec3(light) * uAlpha, a);
+        return;
+    }
+
+    if (uMode == 4)
+    {
+        // One soft dark pool behind the whole column. It ties separate
+        // buttons together and lifts them off a bright scene.
+        float blur = 46.0 * uScale;
+        float d = roundedBox(fPixel - center, halfSize, r);
+        float a = (1.0 - smoothstep(-blur, blur, d)) * 0.30 * uAlpha;
+        oColor = vec4(0.0, 0.0, 0.0, a);
         return;
     }
 
     if (uMode == 0)
     {
-        // Soft drop shadow that deepens and spreads on hover, plus a faint
-        // accent-coloured glow hugging the edge.
-        float lift = 1.0 + uHover * 0.7 - uPress * 0.4;
-        float blur = (16.0 * lift + 4.0) * uScale;
-        float dShadow = roundedBox(fPixel - (center + vec2(0.0, 7.0 * lift * uScale)), halfSize, r);
-        float shadow = (1.0 - smoothstep(-blur, blur, dShadow)) * 0.62;
-
-        float dEdge = roundedBox(fPixel - center, halfSize, r);
-        float outside = step(0.0, dEdge);
-        float glow = exp(-max(dEdge, 0.0) / ((8.0 + 6.0 * uHover) * uScale)) * outside * (0.10 + 0.40 * uHover);
-
-        // Shadow is black, so it only adds coverage; the glow adds colour.
-        float a = clamp(shadow * (1.0 - glow) + glow, 0.0, 1.0) * uAlpha;
-        oColor = vec4(uAccent.rgb * glow * uAlpha, a);
+        // Contact shadow: tight, dark, slightly below the panel.
+        float lift = 1.0 + uHover * 0.5 - uPress * 0.6;
+        float blur = 9.0 * lift * uScale;
+        float d = roundedBox(fPixel - (center + vec2(0.0, 3.0 * lift * uScale)), halfSize, r);
+        float a = (1.0 - smoothstep(-blur, blur, d)) * 0.50 * uAlpha;
+        oColor = vec4(0.0, 0.0, 0.0, a);
         return;
     }
 
@@ -117,25 +120,7 @@ void main()
     float mask = 1.0 - smoothstep(-aa, aa, d);
     if (mask <= 0.0) discard;
 
-    // The panel is a frosted glass card: a thin dark bezel with a bright
-    // hairline and top highlight, and the touchscreen image set inside it.
-    float bezel = clamp(min(uBox.z, uBox.w) * 0.035, 3.0, 9.0); // must match hit testing
-    vec2 innerHalf = max(halfSize - bezel, vec2(1.0));
-    float innerR = max(r - bezel, 2.0);
-    float dIn = roundedBox(fPixel - center, innerHalf, innerR);
-    float aaIn = max(fwidth(dIn), 0.0005);
-    float inner = 1.0 - smoothstep(-aaIn, aaIn, dIn);
-
-    vec2 boxUV = clamp((fPixel - uBox.xy) / uBox.zw, 0.0, 1.0);
-    vec3 glass = mix(vec3(0.075, 0.085, 0.11), uAccent.rgb * 0.30, 0.35 + 0.25 * uHover);
-    glass += vec3(0.10) * pow(1.0 - boxUV.y, 3.0);
-    float hairline = 1.0 - smoothstep(0.0, 1.2, abs(d + 0.8));
-    glass = mix(glass, mix(vec3(1.0), uAccent.rgb, 0.4), hairline * (0.45 + 0.4 * uHover));
-    float innerEdge = 1.0 - smoothstep(0.0, 1.5, abs(dIn));
-    glass = mix(glass, vec3(0.0), innerEdge * 0.35);
-
-    vec2 innerMin = center - innerHalf;
-    vec2 uv = clamp((fPixel - innerMin) / (innerHalf * 2.0), 0.0, 1.0);
+    vec2 uv = clamp((fPixel - uBox.xy) / uBox.zw, 0.0, 1.0);
 
     // Sharp bilinear: pixels stay crisp when scaled up, with antialiased edges
     // between them instead of nearest-neighbour shimmer.
@@ -154,29 +139,31 @@ void main()
     vec2 tex = vec2(x0 + dsSharp.x * (nativeW / 256.0), dsSharp.y * (size.y / 192.0)) / size.xy;
     vec3 col = texture(ScreenTex, vec3(tex, 1.0)).rgb;
 
-    // Glass styling: a gentle sheen at the top, a thin bright rim, and a
-    // slight darkening while pressed.
-    float sheen = (1.0 - uv.y);
-    col += vec3(0.045) * sheen * sheen;
-    col *= 1.0 - 0.10 * uPress;
+    // Focus: the image lifts a little; a held button darkens.
+    col = mix(col, vec3(1.0), 0.07 * uHover * (1.0 - uPress));
+    col *= 1.0 - 0.12 * uPress;
 
-    // Tap ripple: a bright ring spreading from where the panel was pressed.
+    // Tap ripple: a faint ring spreading from where the panel was pressed.
     if (uRipple.z >= 0.0 && uRipple.z < 1.0)
     {
-        float t = uRipple.z;
-        float radius = mix(4.0, max(uBox.z, uBox.w) * 0.9, 1.0 - (1.0 - t) * (1.0 - t));
-        float width = 10.0 * uScale + 14.0 * t * uScale;
+        float rt = uRipple.z;
+        float radius = mix(4.0, max(uBox.z, uBox.w) * 0.8, 1.0 - (1.0 - rt) * (1.0 - rt));
+        float width = (8.0 + 12.0 * rt) * uScale;
         float ringD = abs(length(fPixel - uRipple.xy) - radius);
-        float ring = (1.0 - smoothstep(0.0, width, ringD)) * (1.0 - t) * 0.45;
-        col = mix(col, mix(vec3(1.0), uAccent.rgb, 0.35), ring);
+        float ring = (1.0 - smoothstep(0.0, width, ringD)) * (1.0 - rt) * 0.30;
+        col = mix(col, vec3(1.0), ring);
     }
 
-    // Glass bezel shows where the image does not; 92% opaque for a hint of the game behind.
-    float glassAlpha = 0.92;
-    vec3 outCol = mix(glass * glassAlpha, col, inner);
-    float outA = mix(glassAlpha, 1.0, inner);
+    // Edge: a dark hairline outside, a light one just inside. The light line
+    // brightens into a focus ring under the pointer or cursor.
+    float px = max(uScale, 0.75);
+    float outer = 1.0 - smoothstep(0.0, 1.3 * px, abs(d + 0.6 * px));
+    col = mix(col, vec3(0.0), outer * 0.65);
+    float inner = 1.0 - smoothstep(0.0, 1.1 * px, abs(d + 2.1 * px));
+    col = mix(col, vec3(1.0), inner * (0.16 + 0.62 * uHover));
+
     float a = mask * uAlpha;
-    oColor = vec4(outCol * a, outA * a);
+    oColor = vec4(col * a, a);
 }
 )";
 

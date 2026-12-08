@@ -19,15 +19,21 @@
 #ifndef TOUCHOVERLAY_H
 #define TOUCHOVERLAY_H
 
-// Touch overlay: draws the DS touchscreen as styled floating panels over a
-// full-window top screen. Which panels appear (and where) depends on what the
-// touchscreen currently shows. Screens are recognised from a small thumbnail
-// of the touchscreen image, never from game memory, so ROM hacks that move
-// memory around still work. Taught screens are stored per game.
+// Touch overlay: draws the DS touchscreen over a full-window top screen.
 //
-// Threading: the render thread calls submitThumbnail(), frame() and the
-// cursor functions; the GUI thread calls the input, teaching and settings
-// functions. Every public function takes the internal lock.
+// The model is deliberately small:
+//  - The touchscreen shows as a panel unless the current screen is "Hidden".
+//  - Each screen can have a style (side panel, small corner, battle buttons,
+//    move buttons, large centre, hidden). The style is remembered per screen
+//    and per game.
+//  - The screen shown while walking around is learned as Hidden automatically.
+//
+// Screens are recognised from a small thumbnail of the touchscreen image,
+// never from game memory, so ROM hacks that move memory around still work.
+//
+// Threading: the render thread calls submitThumbnail(), frame(), the cursor
+// functions and noteMovement(); the GUI thread calls the input, style and
+// settings functions. Every public function takes the internal lock.
 
 #include <array>
 #include <cstdint>
@@ -52,21 +58,24 @@ using Normalized = std::array<float, kThumbSize>;
 struct Panel
 {
     QString name;
-    QRectF src;          // region of the 256x192 touchscreen, in DS pixels
-    QString anchor;      // bottom, bottom-left, bottom-right, left, right, top, top-left, top-right, center
-    float dx = 0.f;      // offset from the anchor, in units of window height
-    float dy = 0.f;
-    float height = 0.3f; // panel height as a fraction of window height
-    float radius = 18.f; // corner radius in logical pixels at 1080p
-    QColor accent = QColor(255, 255, 255);
+    QRectF src; // region of the 256x192 touchscreen, in DS pixels
 };
 
+// A style: one or more regions of the touchscreen, drawn as a column at one
+// place on the window. Every region uses the same pixel scale, so the pieces
+// look like parts of one interface.
 struct Layout
 {
     QString id;
     QString label;
-    bool hidden = false;   // a screen taught as "hide" (e.g. the overworld C-Gear)
-    bool dim = false;      // darken the game behind (keyboards, big menus)
+    bool hidden = false;  // the touchscreen is not drawn
+    bool dim = false;     // darken the game behind (keyboards)
+    QString anchor = "right"; // bottom, bottom-left, bottom-right, left, right, top, top-left, top-right, center
+    float dx = 0.f;       // offset from the anchor, in units of window height
+    float dy = 0.f;
+    float size = 0.36f;   // touchscreen height as a fraction of window height, before snapping
+    float gap = 0.012f;   // space between panels, fraction of window height
+    float radius = 10.f;  // corner radius in logical pixels at 1080p
     std::vector<Panel> panels;
 };
 
@@ -75,6 +84,7 @@ struct Signature
     QString layout;
     Thumb thumb;
     Normalized norm;
+    bool automatic = false; // learned while walking around, not chosen by hand
 };
 
 // One panel ready to draw, in logical window pixels.
@@ -86,7 +96,6 @@ struct DrawItem
     float alpha;
     float hover;    // 0..1
     float press;    // 0..1
-    QColor accent;
     QPointF ripple; // tap ripple centre, logical pixels
     float rippleT;  // 0..1 while a ripple runs, otherwise -1
 };
@@ -94,8 +103,14 @@ struct DrawItem
 struct Frame
 {
     std::vector<DrawItem> items;
-    float dim = 0.f;
     bool visible = false;
+    float dim = 0.f;        // full-window vignette, for focus screens
+
+    // Soft dark backdrop behind the whole column, so the pieces read as one
+    // part of the HUD.
+    QRectF backdrop;
+    float backdropAlpha = 0.f;
+    float backdropRadius = 0.f;
 
     // Controller cursor (right stick), in logical window pixels.
     bool cursor = false;
@@ -106,8 +121,8 @@ struct Frame
 
 struct Options
 {
-    float scale = 1.f;  // panel size multiplier
-    bool mirror = false; // swap left and right anchors
+    float scale = 1.f;   // panel size multiplier
+    bool mirror = false; // swap left and right
 };
 
 class Overlay
@@ -117,7 +132,7 @@ public:
 
     // Settings directory: holds overlay_layouts.json (user overrides),
     // overlay_layouts.defaults.json (reference copy), layouts/<GAMECODE>.json,
-    // screens/<game>.json (taught screens) and snapshots/.
+    // screens/<game>.json (remembered screens) and snapshots/.
     void setDirectory(const QString& dir);
     void setOptions(const Options& options);
     // Game identity, e.g. "IREO-1A2B" (game code and header CRC). Empty when no game runs.
@@ -130,11 +145,20 @@ public:
     void submitFullFrame(const uint32_t* bgra);
     bool wantsFullFrame();
 
+    // Render thread: whether a left/right and an up/down direction are held.
+    // The screen that stays up while the player walks around is learned as Hidden.
+    void noteMovement(bool horizontal, bool vertical, float dt);
+
     Frame frame(float winW, float winH, qint64 nowMs);
 
-    // Changes whenever the panels a touch could be on go away (layout switch
+    // Changes whenever the panels a touch could be on go away (style switch
     // or hide). A touch started under an older epoch must be released.
     int epoch();
+
+    // True while the game shows a screen learned as Hidden (the player is
+    // exploring), or while no such screen is known yet. Used to limit the 3D
+    // zoom to exploration.
+    bool exploring();
 
     // Input, in logical window pixels. Returns true and DS coords if the point is on a panel.
     bool hitTest(QPointF pt, float winW, float winH, int& dsX, int& dsY);
@@ -147,13 +171,17 @@ public:
     void setCursorPressed(bool pressed, qint64 nowMs);
 
     void toggleVisibility(qint64 nowMs);
-    void teach(const QString& layoutId);
+    // Sets the style of the screen that is showing now and remembers it.
+    void setStyle(const QString& layoutId);
+    // Moves the current screen to the next style.
+    void cycleStyle();
     void forgetAll();
     void requestSnapshot();
     QString lastMessage();
 
-    std::vector<std::pair<QString, QString>> layoutChoices(); // id, label
-    QString currentLayoutLabel();
+    std::vector<std::pair<QString, QString>> styles(); // id, label
+    QString currentStyleId();
+    QString currentStyleLabel();
 
 private:
     QMutex lock;
@@ -168,17 +196,25 @@ private:
     Normalized currentNorm{};
     bool haveCurrent = false;
     bool currentBlank = false;
-    qint64 lastChangeMs = -100000;
-    int matchedLayout = -1;      // index into layouts, -1 = generic
+    int matchedLayout = -1;      // index into layouts, -1 = default style
     bool matchedHidden = false;
     int lastMatchedSig = -2;
+    bool lastExploring = true;
+    int blankRun = 0;
+
+    // Auto-learning of the exploration screen.
+    Thumb candidate{};
+    Normalized candidateNorm{};
+    bool haveCandidate = false;
+    float holdH = 0.f, holdV = 0.f;
+    float walkedH = 0.f, walkedV = 0.f;
 
     enum class Force { None, Show, Hide };
     Force force = Force::None;
 
     float alpha = 0.f;
     qint64 lastFrameMs = 0;
-    int shownLayout = -1;        // layout currently drawn (kept while fading out)
+    int shownLayout = -1;        // style currently drawn (kept while fading out)
     int touchEpoch = 0;
     bool epochArmed = true;      // epoch bumps once per hide
 
@@ -197,7 +233,16 @@ private:
     qint64 rippleMs = -100000;
 
     bool snapshotRequested = false;
+    bool announceSnapshot = false;
     QString message;
+
+    struct Placement
+    {
+        std::vector<QRectF> rects;
+        QRectF bounds;
+        QString anchor;
+        float radius = 0.f;
+    };
 
     void loadDefaults();
     void loadLayoutFile(const QString& path);
@@ -207,10 +252,12 @@ private:
     void writeLayoutFile(const QString& path, const std::vector<Layout>& list);
     QString signaturePath() const;
     int findLayout(const QString& id) const;
+    int defaultLayout() const;
     const Layout& activeLayout(int index) const;
-    std::vector<QRectF> placePanels(const Layout& layout, float winW, float winH) const;
-    bool wantVisible(qint64 nowMs) const;
+    Placement place(const Layout& layout, float winW, float winH) const;
+    bool wantVisible() const;
     void rematch();
+    void remember(const QString& layoutId, const Thumb& thumb, const Normalized& norm, bool automatic);
     bool hitTestLocked(QPointF pt, float winW, float winH, int& dsX, int& dsY);
     static Normalized normalize(const Thumb& t);
     static float distance(const Normalized& a, const Normalized& b);

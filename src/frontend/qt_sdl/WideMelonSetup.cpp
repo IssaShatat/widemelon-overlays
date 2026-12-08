@@ -7,6 +7,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QProcess>
+#include <QScreen>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -131,6 +135,11 @@ void applyProfile(int viewWidth, int scale, int windowWidth, int windowHeight,
     setDefaultKey(keys, "HK_FullscreenToggle", Qt::Key_F11);
     setDefaultKey(keys, "HK_Pause", Qt::Key_P);
     setDefaultKey(keys, "HK_FastForward", Qt::Key_Tab);
+    setDefaultKey(keys, "HK_ZoomIn", Qt::Key_Equal);
+    setDefaultKey(keys, "HK_ZoomOut", Qt::Key_Minus);
+    setDefaultKey(keys, "HK_ZoomReset", Qt::Key_0);
+    setDefaultKey(keys, "HK_TouchOverlayToggle", Qt::Key_T);
+    setDefaultKey(keys, "HK_TouchOverlayStyle", Qt::Key_Y);
 }
 
 class SetupDialog final : public QDialog
@@ -376,6 +385,68 @@ void Configure(CLI::CommandLineOptions& options)
                     ? savedWindowHeight : kDefaultWindowHeight,
                  global.GetBool("WideMelon.IntegerScaling"), savedFullscreen);
     options.fullscreen = options.fullscreen || savedFullscreen;
+}
+
+PictureSettings SavedPictureSettings()
+{
+    auto global = Config::GetGlobalTable();
+    const int width = global.GetInt("WideMelon.ViewWidth");
+    const int scale = global.GetInt("WideMelon.Scale");
+    return {validViewWidth(width) ? width : kDefaultViewWidth,
+            scale >= 1 && scale <= 8 ? scale : kDefaultScale,
+            global.GetBool("WideMelon.Fullscreen")};
+}
+
+PictureSettings ActivePictureSettings()
+{
+    const int scale = envInt("WIDEMELON_SCALE", kDefaultScale);
+    return {WideMelon::Width(), std::clamp(scale, 1, 8), false};
+}
+
+void SavePictureSettings(const PictureSettings& settings)
+{
+    auto global = Config::GetGlobalTable();
+    const int viewWidth = validViewWidth(settings.viewWidth) ? settings.viewWidth : kDefaultViewWidth;
+
+    // A new screen shape gets a window of the same shape, as large as the
+    // saved height allows and no wider than the screen.
+    if (viewWidth != global.GetInt("WideMelon.ViewWidth"))
+    {
+        int height = global.GetInt("WideMelon.WindowHeight");
+        height = std::clamp(height > 0 ? height : kDefaultWindowHeight, 480, 4320);
+        int width = height * viewWidth / 192;
+        if (const QScreen* screen = QGuiApplication::primaryScreen())
+        {
+            const QSize available = screen->availableGeometry().size();
+            if (width > available.width())
+            {
+                width = available.width();
+                height = width * 192 / viewWidth;
+            }
+        }
+        global.SetInt("WideMelon.WindowWidth", std::clamp(width, 640, 7680));
+        global.SetInt("WideMelon.WindowHeight", std::clamp(height, 480, 4320));
+        global.SetInt("WideMelon.Resolution", 6); // custom window
+    }
+
+    global.SetInt("WideMelon.ViewWidth", viewWidth);
+    global.SetInt("WideMelon.Scale", std::clamp(settings.scale, 1, 8));
+    global.SetBool("WideMelon.Fullscreen", settings.fullscreen);
+    Config::Save();
+}
+
+bool StartNewInstance()
+{
+    // The new process must read the saved profile, not this one's.
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    for (const char* name : {"WIDEMELON_VIEW_WIDTH", "WIDEMELON_SCALE", "WIDEMELON_WINDOW_WIDTH",
+                             "WIDEMELON_WINDOW_HEIGHT", "WIDEMELON_INTEGER"})
+        env.remove(name);
+
+    QProcess process;
+    process.setProgram(QCoreApplication::applicationFilePath());
+    process.setProcessEnvironment(env);
+    return process.startDetached();
 }
 
 void OpenSettings(QWidget* parent)
